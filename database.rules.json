@@ -1,0 +1,24 @@
+{
+  "rules": {
+    "users": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid",
+        "history": {
+          "$sessionId": {
+            "$revId": {
+              ".write": "auth != null && auth.uid === $uid && !data.exists()"
+            }
+          }
+        },
+        "plan": {
+          "changes": {
+            "$changeId": {
+              ".write": "auth != null && auth.uid === $uid && !data.exists()"
+            }
+          }
+        }
+      }
+    }
+  }
+}

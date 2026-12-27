@@ -1,0 +1,17 @@
+{
+  "name": "Placement Journey 2027",
+  "short_name": "Placement 27",
+  "description": "Daily placement preparation timetable, railway route tracker, and DSA ledger.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F4F6F8",
+  "theme_color": "#14213D",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
