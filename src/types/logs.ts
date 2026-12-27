@@ -34,6 +34,7 @@ export interface DailyLog {
     wpm?: number;
     fillerWpm?: number;
     oneFix?: string;
+    minutes?: number;
   };
   githubCommit?: boolean;
 }
@@ -45,6 +46,7 @@ export interface SqlLog {
   url?: string;
   solvedWithoutHelp: boolean;
   notes?: string;
+  minutes?: number;
   createdAt: number;
 }
 
@@ -65,6 +67,7 @@ export interface CoreCsLog {
   topic: string;
   answeredAloud: boolean;
   notes?: string;
+  minutes?: number;
   createdAt: number;
 }
 
@@ -110,6 +113,7 @@ export interface MockLog {
   scorePct: number;
   maxScore?: number;
   notes?: string;
+  minutes?: number;
   createdAt: number;
 }
 
@@ -131,6 +135,7 @@ export interface DesignLog {
   title: string;
   status: 'planned' | 'coded' | 'explained';
   notes?: string;
+  minutes?: number;
   createdAt: number;
 }
 
@@ -141,6 +146,7 @@ export interface PrLog {
   title: string;
   url?: string;
   status: 'open' | 'merged';
+  minutes?: number;
   createdAt: number;
 }
 

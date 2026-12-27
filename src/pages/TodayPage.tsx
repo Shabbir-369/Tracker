@@ -31,6 +31,7 @@ import {
   type ScheduledTask,
 } from '../engine/scheduler';
 import {
+  collectLoggedActivity,
   computeProblemStatusOverview,
   computeStudyStreak,
   extractSlug,
@@ -174,8 +175,8 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
   }, [selectedDate, effectivePlan, db.sessions, db.daily, db.logs, semantics]);
 
   const streak = useMemo(
-    () => computeStudyStreak(db.sessions, selectedDate),
-    [db.sessions, selectedDate]
+    () => computeStudyStreak(db.sessions, selectedDate, db.logs, db.daily),
+    [db.sessions, selectedDate, db.logs, db.daily]
   );
 
   const forecast = useMemo(
@@ -187,8 +188,15 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
   );
 
   const gapDays = useMemo(
-    () => detectGapDays(selectedDate, db.sessions, db.daily),
-    [selectedDate, db.sessions, db.daily]
+    () => detectGapDays(selectedDate, db.sessions, db.daily, db.logs),
+    [selectedDate, db.sessions, db.daily, db.logs]
+  );
+
+  const loggedMinutesToday = useMemo(
+    () =>
+      collectLoggedActivity(db.sessions, db.logs, db.daily, selectedDate)
+        .minutesByDate[selectedDate] || 0,
+    [db.sessions, db.logs, db.daily, selectedDate]
   );
 
   if (!effectivePlan || !schedule || !running) {
@@ -225,10 +233,6 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
     .filter((t) => !isTaskCompleted(t, dayLog) && dayLog?.tasks?.[t.id]?.status !== 'skipped')
     .reduce((sum, t) => sum + t.estimateMinutes, 0);
   const isOverbooked = plannedMinutes > availableMinutes;
-
-  const loggedMinutesToday = visibleTasks
-    .filter((t) => isTaskCompleted(t, dayLog))
-    .reduce((sum, t) => sum + (dayLog?.tasks?.[t.id]?.minutes ?? t.estimateMinutes), 0);
 
   const handleStartTaskTimer = async (task: ScheduledTask) => {
     try {

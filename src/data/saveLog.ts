@@ -414,6 +414,7 @@ export function applySaveLog(
       wpm: input.fillerWpm,
       fillerWpm: input.fillerWpm,
       oneFix: input.oneFix?.trim() || '',
+      minutes: input.minutes ?? 10,
     };
     nextDb.daily[dateKey]!.recording = rec;
     patches[`daily/${dateKey}/recording`] = rec;
@@ -429,6 +430,7 @@ export function applySaveLog(
       topic: input.topic.trim(),
       answeredAloud: input.answeredAloud,
       notes: input.notes?.trim() || '',
+      minutes: input.minutes ?? 30,
       createdAt: nowMs,
     };
     nextDb.logs.coreCs[id] = item;
@@ -463,6 +465,7 @@ export function applySaveLog(
       url: input.url?.trim() || '',
       solvedWithoutHelp: input.solvedWithoutHelp,
       notes: input.notes?.trim() || '',
+      minutes: input.minutes ?? 25,
       createdAt: nowMs,
     };
     nextDb.logs.sql[id] = item;
@@ -480,6 +483,7 @@ export function applySaveLog(
       title: input.title.trim(),
       url: input.url?.trim() || '',
       status: input.status,
+      minutes: input.minutes ?? 30,
       createdAt: nowMs,
     };
     nextDb.logs.prs[id] = item;
@@ -496,6 +500,7 @@ export function applySaveLog(
       kind: input.mockKind,
       scorePct: Math.min(100, Math.max(0, input.scorePct)),
       notes: input.notes?.trim() || '',
+      minutes: input.minutes ?? 60,
       createdAt: nowMs,
     };
     nextDb.logs.mocks[id] = item;

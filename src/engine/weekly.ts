@@ -6,9 +6,12 @@ import {
   daysBetweenIST,
   isSundayIST,
   isWeekendIST,
-  toISTDateKey,
 } from './dates';
-import { countDsaActivityOnDate, countEligibleResolvesBeforeDate } from './dsa';
+import {
+  collectLoggedActivity,
+  countDsaActivityOnDate,
+  countEligibleResolvesBeforeDate,
+} from './dsa';
 import { findCalendarEvent, findWeekForDate, getNewProblemsForDate } from './scheduler';
 
 export interface WeeklyAreaProgress {
@@ -373,12 +376,12 @@ export function buildWeekSplitProposal(params: {
 export function detectGapDays(
   dateKey: string,
   sessions: Record<string, SessionRecord>,
-  dailyLogs: Record<string, DailyLog>
+  dailyLogs: Record<string, DailyLog>,
+  logs?: Partial<LogsCollection>
 ): number {
   let latestDate: string | null = null;
-  for (const s of Object.values(sessions || {})) {
-    if (!s || s.deletedAt || !s.startedAt) continue;
-    const d = toISTDateKey(Number(s.startedAt));
+  const activity = collectLoggedActivity(sessions, logs, dailyLogs);
+  for (const d of activity.activeDates) {
     if (d < dateKey && (!latestDate || d > latestDate)) {
       latestDate = d;
     }

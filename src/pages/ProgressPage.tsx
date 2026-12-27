@@ -2,8 +2,9 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useTracker } from '../data/repository';
-import { addDaysIST, toISTDateKey, todayIST } from '../engine/dates';
+import { addDaysIST, todayIST } from '../engine/dates';
 import {
+  collectLoggedActivity,
   computeHintFreeShare,
   computeProblemStatusOverview,
   computeStudyStreak,
@@ -34,8 +35,8 @@ export function ProgressPage() {
     [db.sessions, semantics, today]
   );
   const streak = useMemo(
-    () => computeStudyStreak(db.sessions, today),
-    [db.sessions, today]
+    () => computeStudyStreak(db.sessions, today, db.logs, db.daily),
+    [db.sessions, today, db.logs, db.daily]
   );
 
   const running = useMemo(
@@ -62,17 +63,10 @@ export function ProgressPage() {
     [running]
   );
 
-  // Study hours, 12-week velocity, and 26-week heatmap
+  // Study hours, 12-week velocity, and 26-week heatmap across all log kinds
   const { totalHours, dayMinutes, weeklyBars } = useMemo(() => {
-    let sec = 0;
-    const map: Record<string, number> = {};
-    for (const s of Object.values(db.sessions || {})) {
-      if (!s || s.deletedAt) continue;
-      const d = toISTDateKey(Number(s.startedAt));
-      const dur = Number(s.durationSeconds || 0);
-      sec += dur;
-      map[d] = (map[d] || 0) + Math.round(dur / 60);
-    }
+    const activity = collectLoggedActivity(db.sessions, db.logs, db.daily, today);
+    const map = activity.minutesByDate;
 
     const bars: { label: string; value: number }[] = [];
     for (let i = 7; i >= 0; i--) {
@@ -85,11 +79,11 @@ export function ProgressPage() {
     }
 
     return {
-      totalHours: (sec / 3600).toFixed(1),
+      totalHours: (activity.totalSeconds / 3600).toFixed(1),
       dayMinutes: map,
       weeklyBars: bars,
     };
-  }, [db.sessions, today]);
+  }, [db.sessions, db.logs, db.daily, today]);
 
   const heatmapDays = useMemo(() => {
     const out: { date: string; mins: number }[] = [];

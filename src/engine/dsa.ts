@@ -1,4 +1,5 @@
 import type { DsaProblemRef, PlanSeed } from '../types/plan';
+import type { DailyLog, LogsCollection } from '../types/logs';
 import type {
   CurriculumProblem,
   CurriculumTree,
@@ -6,7 +7,7 @@ import type {
   SessionRecord,
   StatusSemantic,
 } from '../types/tracker';
-import { addDaysIST, daysBetweenIST, toISTDateKey } from './dates';
+import { addDaysIST, daysBetweenIST, isSundayIST, toISTDateKey } from './dates';
 
 export const PLACEMENT_PLAN_TOPIC_ID = 'placement_plan';
 export const PLACEMENT_PLAN_SUBTOPIC_ID = 'placement_plan_extra';
@@ -565,28 +566,109 @@ export function computeHintFreeShare(
   return { solvedTotal, solvedWithoutHint, sharePct };
 }
 
+export interface LoggedActivitySummary {
+  totalSeconds: number;
+  minutesByDate: Record<string, number>;
+  activeDates: string[];
+}
+
 /**
- * Computes current and longest study streaks in Asia/Kolkata from active sessions.
+ * Collects logged time and active IST dates across every log category
+ * (`sessions`, `development`, `coreCs`, `sql`, `aptitude`, `prs`, `mocks`, `recording`, `applications`, `reviews`).
+ */
+export function collectLoggedActivity(
+  sessions: Record<string, SessionRecord>,
+  logs?: Partial<LogsCollection>,
+  dailyLogs?: Record<string, DailyLog>,
+  upToDate?: string
+): LoggedActivitySummary {
+  let totalSeconds = 0;
+  const secondsByDate: Record<string, number> = {};
+  const activeSet = new Set<string>();
+
+  const addEntry = (dateKey: string | undefined, secs: number) => {
+    if (!dateKey || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return;
+    if (upToDate && dateKey > upToDate) return;
+    activeSet.add(dateKey);
+    if (secs > 0) {
+      totalSeconds += secs;
+      secondsByDate[dateKey] = (secondsByDate[dateKey] || 0) + secs;
+    }
+  };
+
+  for (const s of Object.values(sessions || {})) {
+    if (!s || s.deletedAt || !s.startedAt) continue;
+    addEntry(toISTDateKey(Number(s.startedAt)), Math.max(0, Number(s.durationSeconds || 0)));
+  }
+
+  for (const d of Object.values(logs?.development || {})) {
+    addEntry(d?.date, Math.max(0, Number(d?.minutes || 0)) * 60);
+  }
+  for (const a of Object.values(logs?.aptitude || {})) {
+    addEntry(a?.date, Math.max(0, Number(a?.minutes || 0)) * 60);
+  }
+  for (const c of Object.values(logs?.coreCs || {})) {
+    addEntry(c?.date, Math.max(0, Number(c?.minutes ?? 30)) * 60);
+  }
+  for (const q of Object.values(logs?.sql || {})) {
+    addEntry(q?.date, Math.max(0, Number(q?.minutes ?? 25)) * 60);
+  }
+  for (const p of Object.values(logs?.prs || {})) {
+    addEntry(p?.date, Math.max(0, Number(p?.minutes ?? 30)) * 60);
+  }
+  for (const m of Object.values(logs?.mocks || {})) {
+    addEntry(m?.date, Math.max(0, Number(m?.minutes ?? 60)) * 60);
+  }
+  for (const app of Object.values(logs?.applications || {})) {
+    if (app && app.stage !== 'to_apply' && app.appliedDate) {
+      addEntry(app.appliedDate, 0);
+    }
+  }
+  for (const rev of Object.values(logs?.reviews || {})) {
+    if (rev?.date) addEntry(rev.date, 0);
+  }
+
+  for (const [dateKey, day] of Object.entries(dailyLogs || {})) {
+    if (day?.recording?.done) {
+      addEntry(dateKey, Math.max(0, Number(day.recording.minutes ?? 10)) * 60);
+    }
+  }
+
+  const minutesByDate: Record<string, number> = {};
+  for (const [d, s] of Object.entries(secondsByDate)) {
+    minutesByDate[d] = Math.round(s / 60);
+  }
+
+  return {
+    totalSeconds,
+    minutesByDate,
+    activeDates: [...activeSet].sort(),
+  };
+}
+
+/**
+ * Computes current and longest study streaks in Asia/Kolkata across every log kind.
+ * Taking Sunday off never breaks a streak.
  */
 export function computeStudyStreak(
   sessions: Record<string, SessionRecord>,
-  todayKey: string
+  todayKey: string,
+  logs?: Partial<LogsCollection>,
+  dailyLogs?: Record<string, DailyLog>
 ): { current: number; longest: number } {
-  const days = [
-    ...new Set(
-      Object.values(sessions || {})
-        .filter((s) => s && !s.deletedAt && s.startedAt)
-        .map((s) => toISTDateKey(Number(s.startedAt)))
-    ),
-  ].sort();
-
+  const { activeDates: days } = collectLoggedActivity(sessions, logs, dailyLogs, todayKey);
   if (days.length === 0) return { current: 0, longest: 0 };
 
   const set = new Set(days);
+  const isAdjacentOrSundayOff = (prev: string, curr: string) => {
+    const gap = daysBetweenIST(prev, curr);
+    return gap === 1 || (gap === 2 && isSundayIST(addDaysIST(prev, 1)));
+  };
+
   let longest = 0;
   let run = 0;
   for (let i = 0; i < days.length; i++) {
-    if (i === 0 || daysBetweenIST(days[i - 1]!, days[i]!) === 1) {
+    if (i === 0 || isAdjacentOrSundayOff(days[i - 1]!, days[i]!)) {
       run++;
     } else {
       run = 1;
@@ -595,13 +677,29 @@ export function computeStudyStreak(
   }
 
   const yesterday = addDaysIST(todayKey, -1);
-  const anchor = set.has(todayKey) ? todayKey : set.has(yesterday) ? yesterday : null;
+  const twoDaysAgo = addDaysIST(todayKey, -2);
+  const anchor = set.has(todayKey)
+    ? todayKey
+    : set.has(yesterday)
+      ? yesterday
+      : isSundayIST(yesterday) && set.has(twoDaysAgo)
+        ? twoDaysAgo
+        : null;
+
   let current = 0;
   if (anchor) {
-    let d = anchor;
-    while (set.has(d)) {
+    let d: string | null = anchor;
+    while (d && set.has(d)) {
       current++;
-      d = addDaysIST(d, -1);
+      const p1 = addDaysIST(d, -1);
+      const p2 = addDaysIST(d, -2);
+      if (set.has(p1)) {
+        d = p1;
+      } else if (isSundayIST(p1) && set.has(p2)) {
+        d = p2;
+      } else {
+        d = null;
+      }
     }
   }
 
