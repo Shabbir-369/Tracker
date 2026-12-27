@@ -17,9 +17,11 @@ import {
   weekdayKeyIST,
 } from './dates';
 import {
+  collectPlanProblems,
   countDsaActivityOnDate,
   countEligibleResolvesBeforeDate,
   getDueResolves,
+  summarizeProblemSessions,
 } from './dsa';
 
 export type DayMode = 'pre_start' | 'normal' | 'fest' | 'mst' | 'endsem' | 'august';
@@ -359,7 +361,7 @@ export function buildDaySchedule(
   sessions: Record<string, SessionRecord>,
   dailyLogs: Record<string, DailyLog>,
   semantics: Record<string, StatusSemantic>,
-  options: { includeBacklog?: boolean } = {}
+  options: { includeBacklog?: boolean; dailyNewTarget?: number } = {}
 ): DaySchedule {
   if (!plan) {
     const preActivity = countDsaActivityOnDate(dateKey, sessions, semantics);
@@ -394,20 +396,12 @@ export function buildDaySchedule(
         priority: 1,
       },
       {
-        id: 'setup_seed',
-        area: 'setup',
-        title: 'Import plan-seed.json in Settings',
-        detail: 'Loads the 450 DSA problems, weekly targets, and calendar events.',
-        estimateMinutes: 2,
-        priority: 2,
-      },
-      {
         id: 'setup_amazon',
         area: 'applications',
         title: 'Check Amazon SDE intern listing & placement office policy',
         detail: 'Verify Semester 7 6-month internship eligibility.',
         estimateMinutes: 15,
-        priority: 3,
+        priority: 2,
       },
       {
         id: 'setup_recording',
@@ -415,7 +409,7 @@ export function buildDaySchedule(
         title: 'Record baseline 1-minute speaking clip',
         detail: 'Save a baseline to compare against 1 Jan and later months.',
         estimateMinutes: 5,
-        priority: 4,
+        priority: 3,
       },
     ];
     return {
@@ -511,9 +505,39 @@ export function buildDaySchedule(
 
   // 2. New DSA problems (completion derived from new problem logs on dateKey)
   if (mode !== 'august') {
-    const { topic, problems } = getNewProblemsForDate(dateKey, plan, mode);
-    if (problems.length > 0) {
-      const targetCount = problems.length;
+    const { topic, problems: rawProblems } = getNewProblemsForDate(dateKey, plan, mode);
+    const paused = isDatePausedForNewProblems(dateKey, plan);
+    const desiredCount =
+      paused || mode === 'mst' || mode === 'fest' || mode === 'endsem'
+        ? rawProblems.length
+        : Math.max(rawProblems.length, options.dailyNewTarget ?? rawProblems.length);
+
+    let problems = rawProblems;
+    if (desiredCount > problems.length && !paused) {
+      const earlierDailyIds = new Set<number>();
+      for (const d of plan.dsaDaily || []) {
+        if (d.date < dateKey) {
+          for (const p of d.problems) earlierDailyIds.add(p.number);
+        }
+      }
+      const summaries = summarizeProblemSessions(sessions, semantics, dateKey);
+      const solvedSlugs = new Set<string>();
+      for (const [key, sum] of summaries.entries()) {
+        if (sum.firstSolvedDate) solvedSlugs.add(key);
+      }
+      const existingNums = new Set(problems.map((p) => p.number));
+      const pool = collectPlanProblems(plan).filter(
+        (p) =>
+          !existingNums.has(p.number) &&
+          !earlierDailyIds.has(p.number) &&
+          !solvedSlugs.has(p.slug) &&
+          !solvedSlugs.has(`lc_${p.number}`)
+      );
+      problems = [...problems, ...pool.slice(0, desiredCount - problems.length)];
+    }
+
+    if (desiredCount > 0) {
+      const targetCount = desiredCount;
       const completedCount = activity.newSolvedCount;
       const prefix =
         mode === 'mst'
@@ -521,13 +545,18 @@ export function buildDaySchedule(
           : mode === 'fest'
             ? 'Fest DSA'
             : 'New problems';
+      const baseEst =
+        mode === 'mst' || mode === 'fest' ? 45 : Math.max(45, routine.dsa - 25);
+      const scaledEst =
+        targetCount > rawProblems.length
+          ? Math.max(baseEst, targetCount * 25)
+          : baseEst;
       tasks.push({
         id: `${dateKey}_dsa_new`,
         area: 'dsa_new',
         title: `${prefix} (${Math.min(completedCount, targetCount)} of ${targetCount})`,
         detail: topic || week?.dsaTopic || 'Scheduled DSA set',
-        estimateMinutes:
-          mode === 'mst' || mode === 'fest' ? 45 : Math.max(45, routine.dsa - 25),
+        estimateMinutes: scaledEst,
         problems,
         priority: 2,
         targetCount,

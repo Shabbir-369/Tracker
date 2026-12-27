@@ -59,15 +59,15 @@ test.describe('Placement 2027 Comprehensive Stress Test', () => {
     await page.goto('/');
     await page.getByLabel('Select date').fill('2026-12-27');
     await expect(page.getByText('5 days to start')).toBeVisible();
-    await expect(page.getByText('0 of 4 completed')).toBeVisible();
-    // Click Done on "Check Amazon SDE intern listing & placement office policy" (index 2) -> Save -> 1 of 4 completed
-    await page.getByRole('button', { name: 'Done' }).nth(2).click();
+    await expect(page.getByText('0 of 3 completed')).toBeVisible();
+    // Click Done on "Check Amazon SDE intern listing & placement office policy" (index 1) -> Save -> 1 of 3 completed
+    await page.getByRole('button', { name: 'Done' }).nth(1).click();
     await page.getByRole('button', { name: 'Save' }).click();
-    await expect(page.getByText('1 of 4 completed')).toBeVisible();
-    // Refresh and confirm 1 of 4 completed persists
+    await expect(page.getByText('1 of 3 completed')).toBeVisible();
+    // Refresh and confirm 1 of 3 completed persists
     await page.reload();
     await page.getByLabel('Select date').fill('2026-12-27');
-    await expect(page.getByText('1 of 4 completed')).toBeVisible();
+    await expect(page.getByText('1 of 3 completed')).toBeVisible();
 
     await page.getByLabel('Select date').fill('2027-02-04');
     await expect(page.getByText(/Moonstone fest/)).toBeVisible();

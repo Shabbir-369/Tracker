@@ -1192,7 +1192,7 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
         </span>
         {forecast && (
           <span>
-            Next halt: <strong className="text-[var(--text)]">{forecast.nextMilestoneLabel}</strong>
+            Next milestone: <strong className="text-[var(--text)]">{forecast.nextMilestoneLabel}</strong>
             {forecast.projectedDate ? ` (${forecast.projectedDate})` : ''}
           </span>
         )}

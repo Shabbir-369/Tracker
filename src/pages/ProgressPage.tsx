@@ -174,7 +174,7 @@ export function ProgressPage() {
         {forecast && (
           <div className="text-[13px] text-[var(--text-muted)] tabular">
             14d pace: <strong className="text-[var(--text)]">{forecast.pacePerDay}/day</strong>
-            {forecast.projectedDate && ` · Next halt ${forecast.projectedDate}`}
+            {forecast.projectedDate && ` · Next milestone ${forecast.projectedDate}`}
           </div>
         )}
       </header>

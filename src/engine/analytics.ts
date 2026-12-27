@@ -179,6 +179,241 @@ export function compute14DayForecast(
   };
 }
 
+export type PaceSeverity = 'green' | 'amber' | 'red';
+
+export interface MilestoneProgress {
+  monthLabel: string;
+  summaryLine: string;
+  milestoneTitle: string;
+  milestoneDate: string;
+  originalMilestoneDate: string;
+  targetProblems: number;
+  actualSolved: number;
+  remainingProblems: number;
+  daysLeft: number;
+  dailyNeed: number;
+  dailyTaskTarget: number;
+  statusSentence: string;
+  severity: PaceSeverity;
+  behindProblems: number;
+  sustainableDailyCap: number;
+  isUnrealistic: boolean;
+  realisticDate: string | null;
+}
+
+const FULL_MONTH_LABEL: Record<string, string> = {
+  jan: 'January',
+  feb: 'February',
+  mar: 'March',
+  apr: 'April',
+  may: 'May',
+  jun: 'June',
+  jul: 'July',
+  aug: 'August',
+  sep: 'September',
+  oct: 'October',
+  nov: 'November',
+  dec: 'December',
+};
+
+function resolveMonthName(rawLabel: string, isoDate: string): string {
+  const abbr = rawLabel.trim().slice(0, 3).toLowerCase();
+  if (FULL_MONTH_LABEL[abbr]) return FULL_MONTH_LABEL[abbr]!;
+  const monthIdx = Number(isoDate.slice(5, 7)) - 1;
+  const names = [
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December',
+  ];
+  return names[monthIdx] || rawLabel;
+}
+
+/**
+ * Computes milestone progress, amber/red severity (< 1 week behind = amber),
+ * synchronized daily target, and catch-up feasibility for `dateKey`.
+ */
+export function computeMilestoneProgress(
+  dateKey: string,
+  effectivePlan: PlanSeed,
+  basePlan: PlanSeed | null | undefined,
+  sessions: Record<string, SessionRecord>,
+  semantics: Record<string, StatusSemantic>,
+  availableMinutes: number
+): MilestoneProgress {
+  const running = computeRunningStatus(dateKey, effectivePlan, sessions, semantics);
+  const actualSolved = running.actualSolved;
+  const solvedBeforeToday = countUniqueNewProblemsSolved(
+    sessions,
+    semantics,
+    addDaysIST(dateKey, -1)
+  );
+  const behindProblems = running.state === 'late' ? Math.abs(running.deltaProblems) : 0;
+
+  // Weekly load for amber (< 1 week behind) vs red (>= 1 week behind)
+  const curWeek = findWeekForDate(dateKey, effectivePlan.weeks);
+  const weekLoad = curWeek
+    ? Math.max(
+        1,
+        expectedNewProblemsByDate(curWeek.end, effectivePlan) -
+          expectedNewProblemsByDate(addDaysIST(curWeek.start, -1), effectivePlan)
+      )
+    : 14;
+  const severity: PaceSeverity =
+    behindProblems === 0 ? 'green' : behindProblems < weekLoad ? 'amber' : 'red';
+
+  // Active milestone from trajectory points
+  const pts = buildDsaTrajectoryPoints(
+    effectivePlan,
+    basePlan ?? effectivePlan,
+    sessions,
+    semantics,
+    dateKey
+  );
+  const basePts = buildDsaTrajectoryPoints(
+    basePlan ?? effectivePlan,
+    basePlan ?? effectivePlan,
+    sessions,
+    semantics,
+    dateKey
+  );
+  const monthly = effectivePlan.monthlyTargets || [];
+  let chosenIdx = pts.findIndex((p, i) => {
+    const mt = monthly[i];
+    const isAugResolve = Boolean(mt && String(mt.DSA).includes('re-solve') && i === pts.length - 1);
+    return !isAugResolve && p.milestoneDate >= dateKey && p.current > actualSolved;
+  });
+  if (chosenIdx < 0) {
+    chosenIdx = pts.findIndex((p, i) => {
+      const mt = monthly[i];
+      const isAugResolve = Boolean(mt && String(mt.DSA).includes('re-solve') && i === pts.length - 1);
+      return !isAugResolve && p.milestoneDate >= dateKey;
+    });
+  }
+  if (chosenIdx < 0) {
+    chosenIdx = Math.max(0, pts.length - 1);
+  }
+
+  const pt = pts[chosenIdx] || {
+    label: 'Jan',
+    milestoneDate: '2027-01-31',
+    base: 74,
+    current: 74,
+    actual: actualSolved,
+  };
+  const origPt = basePts[chosenIdx] || pt;
+  const targetProblems = pt.current || 450;
+  const milestoneDate = pt.milestoneDate;
+  const originalMilestoneDate = origPt.milestoneDate;
+  const milestoneTitle = monthly[chosenIdx]?.Milestone || 'Milestone';
+  const monthLabel = resolveMonthName(origPt.label || pt.label, milestoneDate);
+
+  const daysLeft = Math.max(1, daysBetweenIST(dateKey, milestoneDate));
+  const remainingProblems = Math.max(0, targetProblems - actualSolved);
+  const remainingBeforeToday = Math.max(0, targetProblems - solvedBeforeToday);
+  const rawDailyNeed = Math.ceil(remainingBeforeToday / daysLeft);
+
+  const baseSched = buildDaySchedule(dateKey, effectivePlan, sessions, {}, semantics, {
+    includeBacklog: false,
+  });
+  const baseDsaTask = baseSched.tasks.find((t) => t.area === 'dsa_new');
+  const scheduledBase = baseDsaTask?.targetCount ?? 0;
+
+  let dailyTaskTarget = scheduledBase;
+  let dailyNeed = rawDailyNeed;
+  let statusSentence = '';
+
+  const [pStart, pEnd] = String(effectivePlan.pauseNewProblemsWindow || '').split('..');
+  const paused = Boolean(pStart && pEnd && dateKey >= pStart && dateKey <= pEnd);
+
+  if (baseSched.mode === 'pre_start') {
+    dailyTaskTarget = 0;
+    dailyNeed = 0;
+    const cDays = baseSched.countdownDays;
+    statusSentence = `${cDays} day${cDays === 1 ? '' : 's'} to start.`;
+  } else if (baseSched.mode === 'august') {
+    dailyTaskTarget = 0;
+    dailyNeed = 0;
+    const leftDsa = Math.max(0, 450 - actualSolved);
+    statusSentence =
+      leftDsa > 0
+        ? `${leftDsa} DSA behind. 2 timed re-solves today.`
+        : 'August sprint. 2 timed re-solves today.';
+  } else if (paused) {
+    dailyTaskTarget = 0;
+    dailyNeed = rawDailyNeed;
+    statusSentence = 'New problems paused today. Consolidate re-solves.';
+  } else if (baseSched.mode === 'mst' || baseSched.mode === 'fest' || baseSched.mode === 'endsem') {
+    dailyTaskTarget = scheduledBase;
+    dailyNeed = rawDailyNeed;
+    const modePrefix =
+      baseSched.mode === 'mst'
+        ? 'Exam week'
+        : baseSched.mode === 'fest'
+          ? 'Fest week'
+          : 'End-sem week';
+    const probText =
+      dailyTaskTarget === 1 ? '1 problem today.' : `${dailyTaskTarget} problems today.`;
+    statusSentence =
+      behindProblems > 0
+        ? `${behindProblems} behind. ${modePrefix}: ${probText}`
+        : `${modePrefix}. ${probText}`;
+  } else if (running.state === 'late') {
+    dailyTaskTarget = Math.max(scheduledBase, rawDailyNeed);
+    dailyNeed = dailyTaskTarget;
+    statusSentence = `${behindProblems} behind. ${dailyTaskTarget} a day reaches the next milestone.`;
+  } else {
+    dailyTaskTarget = scheduledBase;
+    dailyNeed = Math.max(0, rawDailyNeed);
+    const probText =
+      dailyTaskTarget === 1 ? '1 problem today.' : `${dailyTaskTarget} problems today.`;
+    statusSentence =
+      running.state === 'ahead'
+        ? `${running.deltaProblems} ahead. ${probText}`
+        : `On track. ${probText}`;
+  }
+
+  const summaryLine = `${monthLabel}: ${actualSolved} of ${targetProblems}, ${remainingProblems} to go, ${daysLeft} day${daysLeft === 1 ? '' : 's'} left.`;
+
+  const sustainableDailyCap = Math.max(1, Math.floor((availableMinutes * 0.65) / 30));
+  const isUnrealistic =
+    baseSched.mode === 'normal' &&
+    !paused &&
+    remainingProblems > 0 &&
+    dailyNeed > sustainableDailyCap;
+  const realisticDate = isUnrealistic
+    ? addDaysIST(dateKey, Math.ceil(remainingProblems / sustainableDailyCap))
+    : null;
+
+  return {
+    monthLabel,
+    summaryLine,
+    milestoneTitle,
+    milestoneDate,
+    originalMilestoneDate,
+    targetProblems,
+    actualSolved,
+    remainingProblems,
+    daysLeft,
+    dailyNeed,
+    dailyTaskTarget,
+    statusSentence,
+    severity,
+    behindProblems,
+    sustainableDailyCap,
+    isUnrealistic,
+    realisticDate,
+  };
+}
+
 export interface RecoveryOption {
   id: string;
   title: string;
