@@ -14,6 +14,8 @@ export interface RunningStatus {
   state: 'on_time' | 'ahead' | 'late';
   deltaProblems: number;
   expectedByToday: number;
+  expectedByYesterday: number;
+  dueToday: number;
   actualSolved: number;
   calculationNote: string;
 }
@@ -57,9 +59,10 @@ export function computeRunningStatus(
   sessions: Record<string, SessionRecord>,
   semantics: Record<string, StatusSemantic>
 ): RunningStatus {
-  const expected = expectedNewProblemsByDate(dateKey, plan);
+  const expectedByToday = expectedNewProblemsByDate(dateKey, plan);
+  const expectedByYesterday = expectedNewProblemsByDate(addDaysIST(dateKey, -1), plan);
+  const dueToday = Math.max(0, expectedByToday - actualOrZero(expectedByYesterday, expectedByToday));
   const actual = countUniqueNewProblemsSolved(sessions, semantics, dateKey);
-  const delta = actual - expected;
 
   if (dateKey < (plan.start || '2027-01-01')) {
     return {
@@ -67,43 +70,56 @@ export function computeRunningStatus(
       state: 'on_time',
       deltaProblems: actual,
       expectedByToday: 0,
+      expectedByYesterday: 0,
+      dueToday: 0,
       actualSolved: actual,
       calculationNote: `Plan starts ${plan.start}. ${actual} warm-up problems logged.`,
     };
   }
 
-  if (delta === 0) {
+  const remainingToday = Math.max(0, expectedByToday - actual);
+  if (actual < expectedByYesterday) {
+    const behind = expectedByYesterday - actual;
     return {
-      label: 'On time',
-      state: 'on_time',
-      deltaProblems: 0,
-      expectedByToday: expected,
+      label: `${behind} problem${behind === 1 ? '' : 's'} behind`,
+      state: 'late',
+      deltaProblems: -behind,
+      expectedByToday,
+      expectedByYesterday,
+      dueToday,
       actualSolved: actual,
-      calculationNote: `${actual} solved vs ${expected} expected by ${dateKey}.`,
+      calculationNote: `${actual} solved vs ${expectedByYesterday} due by yesterday (${behind} behind; ${dueToday} due today).`,
     };
   }
 
-  if (delta > 0) {
-    const daysAhead = Math.max(1, Math.round(delta / 2.2));
+  if (actual > expectedByToday) {
+    const ahead = actual - expectedByToday;
     return {
-      label: `${daysAhead} day${daysAhead === 1 ? '' : 's'} ahead`,
+      label: `${ahead} problem${ahead === 1 ? '' : 's'} ahead`,
       state: 'ahead',
-      deltaProblems: delta,
-      expectedByToday: expected,
+      deltaProblems: ahead,
+      expectedByToday,
+      expectedByYesterday,
+      dueToday: 0,
       actualSolved: actual,
-      calculationNote: `${actual} solved vs ${expected} expected (+${delta} problems).`,
+      calculationNote: `${actual} solved vs ${expectedByToday} due through today (+${ahead} problem${ahead === 1 ? '' : 's'}).`,
     };
   }
 
-  const behind = Math.abs(delta);
   return {
-    label: `${behind} problem${behind === 1 ? '' : 's'} behind`,
-    state: 'late',
-    deltaProblems: delta,
-    expectedByToday: expected,
+    label: remainingToday > 0 ? `On time · ${remainingToday} due today` : 'On time',
+    state: 'on_time',
+    deltaProblems: 0,
+    expectedByToday,
+    expectedByYesterday,
+    dueToday: remainingToday,
     actualSolved: actual,
-    calculationNote: `${actual} solved vs ${expected} expected (${behind} behind).`,
+    calculationNote: `${actual} solved (${expectedByYesterday} due by yesterday, ${remainingToday} remaining today).`,
   };
+}
+
+function actualOrZero(yest: number, today: number): number {
+  return Math.min(yest, today);
 }
 
 export interface ForecastResult {
