@@ -35,6 +35,12 @@ export interface WeeklySummary {
   areas: WeeklyAreaProgress[];
 }
 
+function isZeroOrNoneText(val: string | number | null | undefined): boolean {
+  if (val === null || val === undefined) return true;
+  const s = String(val).trim();
+  return !s || /^(none|—|-|0)$/i.test(s);
+}
+
 /**
  * Computes "This week": done against plan targets for all 8 areas + daily pace needed.
  * Custom todos never count toward these plan targets, and removing a task never lowers them.
@@ -65,6 +71,8 @@ export function computeWeeklySummary(
   let resolveTarget = 0;
   let recordingsDone = 0;
   let totalDaysInWeek = 0;
+  let devEligibleDays = 0;
+  let coreEligibleDays = 0;
 
   let cur = week.start;
   while (cur <= week.end) {
@@ -83,6 +91,12 @@ export function computeWeeklySummary(
           : ev?.type === 'endsem'
             ? 'endsem'
             : 'normal';
+    if (mode !== 'endsem' && mode !== 'fest' && mode !== 'mst') {
+      devEligibleDays++;
+    }
+    if (mode !== 'mst' && mode !== 'endsem') {
+      coreEligibleDays++;
+    }
     scheduledNewTarget += getNewProblemsForDate(cur, plan, mode).problems.length;
     resolveTarget += mode === 'august' ? 2 : isSundayIST(cur) ? 5 : 1;
 
@@ -96,18 +110,25 @@ export function computeWeeklySummary(
       ? scheduledNewTarget
       : Math.max(0, week.dsaSolvedTotal - (prevWeek?.dsaSolvedTotal ?? 0));
 
-  // Development / Lectures target: 1 unit per non-exam/fest day or >= 4/week
+  // Development / Lectures target: 0 when week target is "None"/"0" or whole week is exam/endsem
   const devLogsInWeek = Object.values(logs.development || {}).filter(
     (d) => d.date >= week.start && d.date <= week.end
   );
   const devDone = devLogsInWeek.length;
-  const devTarget = 5;
+  const devTarget =
+    isZeroOrNoneText(week.development) || devEligibleDays === 0 ? 0 : 5;
 
-  // Core CS logs in week
+  // Core CS logs in week: 0 when "None"/"0", "College subjects" exam focus, or no coreCsTopics
   const coreDone = Object.values(logs.coreCs || {}).filter(
     (c) => c.date >= week.start && c.date <= week.end
   ).length;
-  const coreTarget = week.coreCs && week.coreCs !== '—' ? 3 : 0;
+  const isExamCorePlaceholder =
+    week.coreCsTopics == null &&
+    /^(college subjects)$/i.test(String(week.coreCs || '').trim());
+  const coreTarget =
+    isZeroOrNoneText(week.coreCs) || isExamCorePlaceholder || coreEligibleDays === 0
+      ? 0
+      : 3;
 
   // SQL delta target
   const sqlDone = Object.values(logs.sql || {}).filter(
@@ -119,14 +140,20 @@ export function computeWeeklySummary(
   const aptDone = Object.values(logs.aptitude || {})
     .filter((a) => a.date >= week.start && a.date <= week.end)
     .reduce((sum, a) => sum + (a.attempted || 0), 0);
-  const aptTarget = week.aptitudeQuestions || 0;
+  const aptTarget = Math.max(0, week.aptitudeQuestions || 0);
 
   // Applications
   const appsDone = Object.values(logs.applications || {}).filter(
-    (a) => a.appliedDate && a.appliedDate >= week.start && a.appliedDate <= week.end
+    (a) =>
+      a.stage !== 'to_apply' &&
+      a.appliedDate &&
+      a.appliedDate >= week.start &&
+      a.appliedDate <= week.end
   ).length;
-  const parsedAppsTarget = parseInt(String(week.applications || '0'), 10);
-  const appsTarget = Number.isFinite(parsedAppsTarget) ? parsedAppsTarget : 0;
+  const parsedAppsTarget = isZeroOrNoneText(week.applications)
+    ? 0
+    : parseInt(String(week.applications || '0'), 10);
+  const appsTarget = Number.isFinite(parsedAppsTarget) ? Math.max(0, parsedAppsTarget) : 0;
 
   const makeArea = (
     key: WeeklyAreaProgress['key'],
