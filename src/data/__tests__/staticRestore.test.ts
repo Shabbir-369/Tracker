@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { PlanSeed } from '../../types/plan';
-import type { CurriculumTree } from '../../types/curriculum';
+import type { CurriculumProblem, CurriculumTree } from '../../types/tracker';
 import { createEmptyDatabase, OFFICIAL_A2Z_SOURCE } from '../backup';
 import { buildCommitUpdate, reconstructStateAtCommit } from '../commits';
 
@@ -11,7 +11,7 @@ const planSeedV1 = JSON.parse(
 ) as PlanSeed;
 
 function makeSampleA2Z(updatedAt: number, extraNewProblem = false): CurriculumTree {
-  const problems: CurriculumTree[string]['subtopics'][string]['problems'] = {
+  const problems: Record<string, CurriculumProblem> = {
     a2z_001: {
       name: updatedAt > 1000 ? 'Two Sum (Updated Title)' : 'Two Sum',
       difficulty: 'Easy',
@@ -142,7 +142,7 @@ describe('Restore old commit after static data changes', () => {
       ...planSeedV1,
       title: 'Changed Plan Seed V2',
       monthlyTargets: planSeedV1.monthlyTargets.map((m, i) =>
-        i === 0 ? { ...m, DSA: 999 } : m
+        i === 0 ? { ...m, DSA: '999' } : m
       ),
     };
     const c3 = buildCommitUpdate(
@@ -154,7 +154,7 @@ describe('Restore old commit after static data changes', () => {
 
     // Commit #4: run an updated A2Z sync (new problem a2z_999, updated title/updatedAt, removed a2z_002)
     const currV2 = makeSampleA2Z(4000, true);
-    currV2.tuf_01!.subtopics.tuf_01_easy!.problems.a2z_001!.latestStatus = 'Solved';
+    currV2.tuf_01!.subtopics!.tuf_01_easy!.problems!.a2z_001!.latestStatus = 'Solved';
     const c4 = buildCommitUpdate(
       c3.nextDb,
       'Sync official A2Z V2',
