@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import path from 'node:path';
 
 test.describe('Phase B broken controls', () => {
   test.beforeEach(async ({ page }) => {
@@ -28,5 +29,56 @@ test.describe('Phase B broken controls', () => {
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByText('Logged')).toBeVisible();
     await expect(page.getByText('Log work')).not.toBeVisible();
+  });
+
+  test('B3: LogSheet resets all fields on open, supports SQL status, and week-picked SQL opens SQL log', async ({
+    page,
+  }) => {
+    await page.goto('/settings');
+    await page
+      .locator('input[type="file"]')
+      .first()
+      .setInputFiles(path.resolve(process.cwd(), 'plan-seed.json'));
+    await expect(page.getByText('plan-seed.json imported')).toBeVisible();
+
+    // 1. Log a PR, then reopen LogSheet -> PR fields must reset
+    await page.keyboard.press('Control+k');
+    await expect(page.getByText('Log work')).toBeVisible();
+    await page.getByLabel('Category').selectOption('pr');
+    await page.getByPlaceholder('owner/repo').fill('shabbir/repo');
+    await page.getByPlaceholder('Fix auth race condition').fill('Initial PR');
+    await page.getByPlaceholder('https://github.com/...').fill('https://github.com/a/b/pull/1');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('Logged')).toBeVisible();
+
+    await page.keyboard.press('Control+k');
+    await page.getByLabel('Category').selectOption('pr');
+    await expect(page.getByPlaceholder('owner/repo')).toHaveValue('');
+    await expect(page.getByPlaceholder('https://github.com/...')).toHaveValue('');
+    await page.getByRole('button', { name: 'Cancel' }).click();
+
+    // 2. Navigate to Today (Week 1 date 2027-01-01), pick SQL from week, click Done -> opens SQL LogSheet with Status selector
+    await page.getByRole('link', { name: 'Today' }).first().click();
+    await page.getByLabel('Select date').fill('2027-01-01');
+    await page.getByRole('button', { name: 'Edit list' }).click();
+    await page
+      .locator('select')
+      .filter({ has: page.locator('option[value="sql"]') })
+      .first()
+      .selectOption('sql');
+    await page.getByRole('button', { name: 'Add to today' }).click();
+    await expect(page.getByText('Added SQL to today')).toBeVisible();
+    await page.getByRole('button', { name: 'Done editing' }).click();
+
+    const sqlRow = page.locator('div', { hasText: /SQL \(from Week 1\)/ }).last();
+    await sqlRow.locator('..').getByRole('button', { name: 'Done', exact: true }).click();
+
+    // Must open LogSheet in SQL mode (not mark setup done directly) and expose Status selector
+    await expect(page.getByText('Log work')).toBeVisible();
+    await expect(page.getByLabel('Category')).toHaveValue('sql');
+    await page.getByLabel('Status').selectOption('Solved with Hint');
+    await page.getByPlaceholder('Enter title...').fill('Second Highest Salary');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('Logged')).toBeVisible();
   });
 });

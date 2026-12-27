@@ -27,6 +27,7 @@ export type TaskArea =
   | 'recording'
   | 'core_cs'
   | 'aptitude'
+  | 'sql'
   | 'applications'
   | 'contest'
   | 'system_design'

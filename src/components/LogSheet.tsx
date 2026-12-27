@@ -131,6 +131,14 @@ export function LogSheet({ open, prefill, onClose }: LogSheetProps) {
     setMistakeNote('');
     setFillerWpm('');
     setOneFix('');
+    setSubject('OS');
+    setAptAttempted('20');
+    setAptCorrect('17');
+    setPrRepo('');
+    setPrUrl('');
+    setPrStatus('merged');
+    setMockKind('dsa_mock');
+    setMockScore('75');
   }, [open, prefill, defaultSolvedStatus]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -595,6 +603,19 @@ export function LogSheet({ open, prefill, onClose }: LogSheetProps) {
                 />
               </label>
             </div>
+
+            {kind === 'sql' && (
+              <label className="space-y-1 block">
+                <span className="text-[13px] text-[var(--text-muted)]">Status</span>
+                <Select value={status} onChange={(e) => setStatus(e.target.value)}>
+                  {statuses.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+            )}
 
             {kind === 'aptitude' && (
               <div className="grid grid-cols-2 gap-3">
