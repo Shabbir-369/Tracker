@@ -510,7 +510,6 @@ export function SettingsPage() {
         ) : (
           <div className="divide-y divide-[var(--border)] max-h-80 overflow-y-auto text-[13px]">
             {commitsList.map((c) => {
-              const changedKeys = Object.keys(c.after || {});
               return (
                 <div
                   key={c.id}
@@ -523,7 +522,8 @@ export function SettingsPage() {
                     </div>
                     <div className="text-[var(--text-muted)] tabular">
                       {new Date(c.time).toLocaleString()} · {c.device}
-                      {changedKeys.length > 0 && ` · ${changedKeys.length} path(s)`}
+                      {(c.diffs?.length || Object.keys(c.after || {}).length) > 0 &&
+                        ` · ${c.diffs?.length || Object.keys(c.after || {}).length} path(s)`}
                       {c.snapshot && ' · snapshot'}
                     </div>
                   </div>
@@ -585,7 +585,7 @@ export function SettingsPage() {
               <span className="text-[var(--text-muted)]">
                 {previewFullState
                   ? 'Full reconstructed state at this commit'
-                  : `Changes made (${Object.keys(previewCommit.after || {}).length} path(s))`}
+                  : `Changes made (${previewCommit.diffs?.length ?? Object.keys(previewCommit.after || {}).length} path(s))`}
               </span>
               <Button
                 size="sm"
@@ -598,13 +598,19 @@ export function SettingsPage() {
             {!previewFullState ? (
               (() => {
                 const diffs: { path: string; before: unknown; after: unknown }[] = [];
-                for (const pathKey of Object.keys(previewCommit.after || {})) {
-                  collectLeafDiffs(
-                    previewCommit.before?.[pathKey],
-                    previewCommit.after?.[pathKey],
-                    pathKey,
-                    diffs
-                  );
+                if (Array.isArray(previewCommit.diffs)) {
+                  for (const item of previewCommit.diffs) {
+                    collectLeafDiffs(item.before, item.after, item.path, diffs);
+                  }
+                } else {
+                  for (const pathKey of Object.keys(previewCommit.after || {})) {
+                    collectLeafDiffs(
+                      previewCommit.before?.[pathKey],
+                      previewCommit.after?.[pathKey],
+                      pathKey,
+                      diffs
+                    );
+                  }
                 }
                 if (diffs.length === 0) {
                   return (

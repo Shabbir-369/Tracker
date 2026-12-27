@@ -1,4 +1,4 @@
-import type { CommitEntry, UserDatabase } from '../types/logs';
+import type { CommitDiff, CommitEntry, UserDatabase } from '../types/logs';
 
 export function getDeviceLabel(): string {
   if (typeof navigator === 'undefined') return 'node';
@@ -39,27 +39,6 @@ function setAtPath(obj: unknown, path: string, value: unknown): void {
 }
 
 /**
- * Deterministic 32-bit FNV-1a digest of the mutable user state
- * (excluding `commits`, `history`, `activeTimer`, and `meta.lastCommitDigest`).
- */
-export function computeStateDigest(db: UserDatabase): string {
-  const payload = JSON.stringify({
-    curriculum: db.curriculum || {},
-    sessions: db.sessions || {},
-    plan: db.plan || {},
-    daily: db.daily || {},
-    logs: db.logs || {},
-    settings: db.settings || {},
-  });
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < payload.length; i++) {
-    hash ^= payload.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
-}
-
-/**
  * Recursively strips `undefined` properties (which Firebase RTDB `update()` rejects).
  */
 export function stripUndefined<T>(value: T): T {
@@ -75,6 +54,56 @@ export function stripUndefined<T>(value: T): T {
     }
   }
   return out as T;
+}
+
+/**
+ * Normalizes any value to match Firebase RTDB storage semantics:
+ * - Drops `null`, `undefined`, and empty `{}` objects
+ * - Sorts object keys deterministically
+ */
+function canonicalizeForDigest(value: unknown): unknown {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((v) => {
+      const c = canonicalizeForDigest(v);
+      return c === undefined ? null : c;
+    });
+  }
+  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+    a.localeCompare(b)
+  );
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of entries) {
+    const c = canonicalizeForDigest(v);
+    if (c !== undefined) {
+      out[k] = c;
+    }
+  }
+  if (Object.keys(out).length === 0) return undefined;
+  return out;
+}
+
+/**
+ * Deterministic 32-bit FNV-1a digest of the mutable user state
+ * (invariant to Firebase RTDB empty-object stripping & key sorting).
+ */
+export function computeStateDigest(db: UserDatabase): string {
+  const canonical = canonicalizeForDigest({
+    curriculum: db.curriculum || {},
+    sessions: db.sessions || {},
+    plan: db.plan || {},
+    daily: db.daily || {},
+    logs: db.logs || {},
+    settings: db.settings || {},
+  });
+  const payload = JSON.stringify(canonical ?? {});
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < payload.length; i++) {
+    hash ^= payload.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
 export function extractMutableSnapshot(db: UserDatabase): Record<string, unknown> {
@@ -94,6 +123,7 @@ export function extractMutableSnapshot(db: UserDatabase): Record<string, unknown
 
 /**
  * Builds an atomic commit entry + RTDB multi-path update for any state mutation.
+ * Uses `diffs` array (not path-keyed objects) so no RTDB object key ever contains `/` or `.`.
  */
 export function buildCommitUpdate(
   prevDb: UserDatabase,
@@ -113,13 +143,16 @@ export function buildCommitUpdate(
   const device = options.device ?? getDeviceLabel();
   const nextDb: UserDatabase = JSON.parse(JSON.stringify(prevDb)) as UserDatabase;
 
-  const before: Record<string, unknown> = {};
-  const after: Record<string, unknown> = {};
+  const diffs: CommitDiff[] = [];
 
   for (const [path, rawVal] of Object.entries(patches)) {
     const cleanVal = rawVal === undefined ? null : stripUndefined(rawVal);
-    before[path] = stripUndefined(getAtPath(prevDb, path));
-    after[path] = cleanVal;
+    const beforeVal = stripUndefined(getAtPath(prevDb, path));
+    diffs.push({
+      path,
+      before: beforeVal,
+      after: cleanVal,
+    });
     setAtPath(nextDb, path, cleanVal);
   }
 
@@ -138,8 +171,7 @@ export function buildCommitUpdate(
     time: nowMs,
     device,
     message,
-    before,
-    after,
+    diffs,
     ...(includeSnapshot ? { snapshot: extractMutableSnapshot(nextDb) } : {}),
   });
 
@@ -157,7 +189,7 @@ export function buildCommitUpdate(
 
 /**
  * Reconstructs the mutable state at `targetCommitId` by finding the nearest
- * snapshot at or before that commit and replaying `after` patches forward.
+ * snapshot at or before that commit and replaying `diffs` forward.
  */
 export function reconstructStateAtCommit(
   commitsMap: Record<string, CommitEntry> | undefined,
@@ -183,8 +215,14 @@ export function reconstructStateAtCommit(
 
   for (let i = snapIdx + 1; i <= targetIdx; i++) {
     const c = sorted[i]!;
-    for (const [path, val] of Object.entries(c.after || {})) {
-      setAtPath(state, path, val);
+    if (Array.isArray(c.diffs)) {
+      for (const d of c.diffs) {
+        setAtPath(state, d.path, d.after);
+      }
+    } else if (c.after) {
+      for (const [path, val] of Object.entries(c.after)) {
+        setAtPath(state, path, val);
+      }
     }
   }
 

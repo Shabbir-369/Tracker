@@ -185,14 +185,21 @@ export interface UserSettings {
   };
 }
 
+export interface CommitDiff {
+  path: string;
+  before: unknown;
+  after: unknown;
+}
+
 export interface CommitEntry {
   id: string;
   seq: number;
   time: number;
   device: string;
   message: string;
-  before: Record<string, unknown>;
-  after: Record<string, unknown>;
+  diffs?: CommitDiff[];
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
   snapshot?: Record<string, unknown>;
 }
 

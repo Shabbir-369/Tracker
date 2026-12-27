@@ -84,7 +84,7 @@ describe('Immutable commits engine', () => {
     expect(computeStateDigest(c1.nextDb)).not.toBe(savedDigest);
   });
 
-  it('strips undefined values from rtdbPatches so Firebase update() never rejects', () => {
+  it('strips undefined values and guarantees zero illegal RTDB keys in commitEntry', () => {
     const db0 = createEmptyDatabase();
     const res = buildCommitUpdate(db0, 'Skip task', {
       'daily/2027-01-01/tasks/t1': {
@@ -103,5 +103,38 @@ describe('Immutable commits engine', () => {
     >;
     expect('rescheduledTo' in taskPatch).toBe(false);
     expect('minutes' in taskPatch).toBe(false);
+
+    // Every nested key inside commitEntry must be legal in Firebase RTDB (no . # $ / [ ])
+    const illegalKeys: string[] = [];
+    const checkKeys = (obj: unknown) => {
+      if (Array.isArray(obj)) {
+        obj.forEach(checkKeys);
+      } else if (obj && typeof obj === 'object') {
+        for (const [k, v] of Object.entries(obj)) {
+          if (/[.#$/[\]]/.test(k)) illegalKeys.push(k);
+          checkKeys(v);
+        }
+      }
+    };
+    checkKeys(res.commitEntry);
+    expect(illegalKeys).toEqual([]);
+  });
+
+  it('produces identical computeStateDigest before and after Firebase RTDB empty-object stripping', () => {
+    const db0 = createEmptyDatabase();
+    const c1 = buildCommitUpdate(db0, 'Daily log', {
+      'daily/2027-01-01': {
+        date: '2027-01-01',
+        tasks: { t1: { taskId: 't1', status: 'done' } },
+        minutesByArea: {},
+      },
+    });
+    const savedDigest = c1.nextDb.meta.lastCommitDigest;
+    // Simulate Firebase RTDB stripping empty objects (minutesByArea: {}, logs.sql: {}, etc.)
+    const rtdbRoundTrip = JSON.parse(JSON.stringify(c1.nextDb));
+    delete rtdbRoundTrip.daily['2027-01-01'].minutesByArea;
+    rtdbRoundTrip.logs = {};
+    rtdbRoundTrip.curriculum = undefined;
+    expect(computeStateDigest(rtdbRoundTrip)).toBe(savedDigest);
   });
 });

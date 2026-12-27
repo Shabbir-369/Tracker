@@ -64,6 +64,10 @@ test.describe('Placement 2027 Comprehensive Stress Test', () => {
     await page.getByRole('button', { name: 'Done' }).nth(2).click();
     await page.getByRole('button', { name: 'Save' }).click();
     await expect(page.getByText('1 of 4 completed')).toBeVisible();
+    // Refresh and confirm 1 of 4 completed persists
+    await page.reload();
+    await page.getByLabel('Select date').fill('2026-12-27');
+    await expect(page.getByText('1 of 4 completed')).toBeVisible();
 
     await page.getByLabel('Select date').fill('2027-02-04');
     await expect(page.getByText(/Moonstone fest/)).toBeVisible();
@@ -109,8 +113,13 @@ test.describe('Placement 2027 Comprehensive Stress Test', () => {
       .fill('add-two-integers');
     await page.getByRole('button', { name: 'Save' }).click();
     await expect(page.getByText('New problems (1 of 2)')).toBeVisible();
+    // Refresh and confirm New problems (1 of 2) persists
+    await page.reload();
+    await page.getByLabel('Select date').fill('2027-01-01');
+    await expect(page.getByText('New problems (1 of 2)')).toBeVisible();
 
-    // Global Search via '/'
+    // Global Search via '/' (blur date input first)
+    await page.getByRole('heading', { level: 1 }).click();
     await page.keyboard.press('/');
     await expect(page.getByRole('heading', { name: 'Search' })).toBeVisible();
     await page.getByPlaceholder('Search problems, sessions, plan sections...').fill('add');

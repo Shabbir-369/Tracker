@@ -53,6 +53,7 @@ import {
   buildCommitUpdate,
   computeStateDigest,
   reconstructStateAtCommit,
+  stripUndefined,
 } from './commits';
 
 const LOCAL_DB_KEY = 'placement_local_db_v1';
@@ -171,6 +172,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
   const [db, setDb] = useState<UserDatabase>(() =>
     clients ? createEmptyDatabase() : loadLocalDb()
   );
+  const [remoteLoaded, setRemoteLoaded] = useState<boolean>(!clients);
   const [pendingQueueCount, setPendingQueueCount] = useState<number>(0);
   const [migratedCount, setMigratedCount] = useState<number>(0);
 
@@ -189,7 +191,13 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
           await update(targetRef, item.payload as Record<string, unknown>);
         }
         removeOfflineMutation(user.uid, item.clientMutationId);
-      } catch {
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/invalid key|contains undefined|permission_denied/i.test(msg)) {
+          // Drop permanently malformed queued patches (e.g. from older versions)
+          removeOfflineMutation(user.uid, item.clientMutationId);
+          continue;
+        }
         break;
       }
     }
@@ -205,6 +213,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       setUser(u);
       if (!u) {
         setDb(createEmptyDatabase());
+        setRemoteLoaded(false);
       }
       setAuthLoading(false);
     });
@@ -277,7 +286,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       }
 
       if (Object.keys(patches).length > 0) {
-        await update(ref(clients.db, `users/${user.uid}`), patches);
+        await update(ref(clients.db, `users/${user.uid}`), stripUndefined(patches));
         setMigratedCount(moved);
       }
       window.localStorage.setItem(LOCAL_MIGRATED_FLAG, user.uid);
@@ -288,12 +297,14 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!clients || !user) return;
+    setRemoteLoaded(false);
     const userRef = ref(clients.db, `users/${user.uid}`);
     const unsub = onValue(userRef, (snap) => {
       const val = snap.val() as Partial<UserDatabase> | null;
       const base = createEmptyDatabase();
       if (!val) {
         setDb(base);
+        setRemoteLoaded(true);
         return;
       }
       setDb({
@@ -303,6 +314,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         plan: { ...base.plan, ...(val.plan || {}) },
         logs: { ...base.logs, ...(val.logs || {}) },
       });
+      setRemoteLoaded(true);
     });
     void flushQueue();
     return () => unsub();
@@ -326,18 +338,30 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     async (patches: Record<string, unknown>, mutationId?: string) => {
       if (!clients || !user || Object.keys(patches).length === 0) return;
       const clientMutationId = mutationId || makeId('mut');
+      const cleanPatches = stripUndefined(patches);
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const q = enqueueOfflineMutation(user.uid, {
+          clientMutationId,
+          path: '',
+          op: 'update',
+          payload: cleanPatches,
+          createdAt: Date.now(),
+        });
+        setPendingQueueCount(q.length);
+        return;
+      }
       try {
-        await update(ref(clients.db, `users/${user.uid}`), patches);
+        await update(ref(clients.db, `users/${user.uid}`), cleanPatches);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (/permission_denied/i.test(msg)) {
+        if (/permission_denied|invalid key|contains undefined|invalid_argument/i.test(msg)) {
           throw err;
         }
         const q = enqueueOfflineMutation(user.uid, {
           clientMutationId,
           path: '',
           op: 'update',
-          payload: patches,
+          payload: cleanPatches,
           createdAt: Date.now(),
         });
         setPendingQueueCount(q.length);
@@ -352,7 +376,8 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       patches: Record<string, unknown>,
       opts: { forceSnapshot?: boolean; mutationId?: string } = {}
     ) => {
-      const { nextDb, rtdbPatches } = buildCommitUpdate(db, message, patches, {
+      const prevDb = db;
+      const { nextDb, rtdbPatches } = buildCommitUpdate(prevDb, message, patches, {
         forceSnapshot: opts.forceSnapshot,
       });
       if (mode === 'local') {
@@ -363,15 +388,20 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
           throw new Error('Sign in with Google first to save changes.');
         }
         setDb(nextDb);
-        await applyPatches(rtdbPatches, opts.mutationId);
+        try {
+          await applyPatches(rtdbPatches, opts.mutationId);
+        } catch (err) {
+          setDb(prevDb);
+          throw err;
+        }
       }
     },
-    [db, mode, applyPatches]
+    [db, mode, user, applyPatches]
   );
 
-  // Detect external edits (e.g. Firebase Console) or missing baseline snapshot
+  // Detect external edits (e.g. Firebase Console) or missing baseline snapshot ONLY after remoteLoaded
   useEffect(() => {
-    if (authLoading) return;
+    if (authLoading || !remoteLoaded) return;
     if (mode === 'firebase' && !user) return;
     const commitsCount = Object.keys(db.commits || {}).length;
     const currentDigest = computeStateDigest(db);
@@ -386,7 +416,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         { forceSnapshot: true }
       );
     }
-  }, [authLoading, mode, user, db.meta?.lastCommitDigest]);
+  }, [authLoading, remoteLoaded, mode, user, db.meta?.lastCommitDigest]);
 
   const signInWithGoogle = useCallback(async () => {
     if (!clients) return;
