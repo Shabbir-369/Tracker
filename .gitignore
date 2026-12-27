@@ -12,4 +12,6 @@ playwright-report/
 *_PROMPT.md
 dsa-tracker/
 database-debug.log
+.vercel/
 .DS_Store
+.vercel
