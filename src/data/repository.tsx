@@ -203,6 +203,9 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     }
     const unsubAuth = onAuthStateChanged(clients.auth, (u) => {
       setUser(u);
+      if (!u) {
+        setDb(createEmptyDatabase());
+      }
       setAuthLoading(false);
     });
     const unsubConn = onValue(ref(clients.db, '.info/connected'), (snap) => {
@@ -325,7 +328,11 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       const clientMutationId = mutationId || makeId('mut');
       try {
         await update(ref(clients.db, `users/${user.uid}`), patches);
-      } catch {
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/permission_denied/i.test(msg)) {
+          throw err;
+        }
         const q = enqueueOfflineMutation(user.uid, {
           clientMutationId,
           path: '',
@@ -401,6 +408,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
   const signOutUser = useCallback(async () => {
     if (!clients) return;
     await signOut(clients.auth);
+    setDb(createEmptyDatabase());
   }, [clients]);
 
   const saveLog = useCallback(

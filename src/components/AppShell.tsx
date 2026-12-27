@@ -378,7 +378,13 @@ export function AppShell({ children, onOpenLogSheet, onOpenSearch }: AppShellPro
         )}
 
         <main className="flex-1 px-4 py-6 sm:px-8 sm:py-8 w-full max-w-4xl mx-auto">
-          {children}
+          {mode === 'firebase' && authLoading ? (
+            <div className="py-12 text-center text-[13px] text-[var(--text-muted)]">
+              Checking account…
+            </div>
+          ) : (
+            children
+          )}
         </main>
       </div>
 

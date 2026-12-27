@@ -43,7 +43,12 @@ export function App() {
   return (
     <TrackerProvider>
       <ToastProvider>
-        <BrowserRouter>
+        <BrowserRouter
+          future={{
+            v7_startTransition: true,
+            v7_relativeSplatPath: true,
+          }}
+        >
           <AppShell
             onOpenLogSheet={openLogSheet}
             onOpenSearch={() => setSearchOpen(true)}

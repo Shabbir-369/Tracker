@@ -164,10 +164,12 @@ test.describe('Placement 2027 Comprehensive Stress Test', () => {
     await page.getByRole('button', { name: 'Add story' }).click();
     await expect(page.getByText('Handled Prod Bug')).toBeVisible();
 
-    // 8. Immutable History in Settings: Preview & Restore
+    // 8. Immutable History in Settings: Preview shows diff only, toggle to full state, & Restore
     await page.goto('/settings');
     await page.getByRole('button', { name: 'Preview' }).first().click();
-    await expect(page.getByText('Commit state preview')).toBeVisible();
+    await expect(page.getByText(/Changes made \(/)).toBeVisible();
+    await page.getByRole('button', { name: 'Show full state' }).click();
+    await expect(page.getByText('Full reconstructed state at this commit')).toBeVisible();
     await page.getByRole('button', { name: 'Close' }).click();
     await page.getByRole('button', { name: 'Restore' }).last().click();
     await expect(page.getByText(/Restored to #/)).toBeVisible();

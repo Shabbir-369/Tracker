@@ -61,6 +61,7 @@ export function SettingsPage() {
   const [unlockPhrase, setUnlockPhrase] = useState('');
   const [auditReport, setAuditReport] = useState<DataAuditReport | null>(null);
   const [previewCommitId, setPreviewCommitId] = useState<string | null>(null);
+  const [previewFullState, setPreviewFullState] = useState(false);
 
   const commitsList = useMemo(
     () =>
@@ -68,12 +69,17 @@ export function SettingsPage() {
     [db.commits]
   );
 
+  const previewCommit = useMemo(
+    () => (previewCommitId ? db.commits?.[previewCommitId] || null : null),
+    [db.commits, previewCommitId]
+  );
+
   const previewState = useMemo(
     () =>
-      previewCommitId
+      previewCommitId && previewFullState
         ? reconstructStateAtCommit(db.commits, previewCommitId)
         : null,
-    [db.commits, previewCommitId]
+    [db.commits, previewCommitId, previewFullState]
   );
 
   const handleImportSeed = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -501,7 +507,14 @@ export function SettingsPage() {
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <Button size="sm" variant="ghost" onClick={() => setPreviewCommitId(c.id)}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setPreviewFullState(false);
+                        setPreviewCommitId(c.id);
+                      }}
+                    >
                       Preview
                     </Button>
                     <Button
@@ -533,35 +546,90 @@ export function SettingsPage() {
 
       <Sheet
         open={!!previewCommitId}
-        onClose={() => setPreviewCommitId(null)}
-        title="Commit state preview"
-        subtitle="Reconstructed from nearest snapshot + patches."
+        onClose={() => {
+          setPreviewCommitId(null);
+          setPreviewFullState(false);
+        }}
+        title={previewCommit ? `Commit #${previewCommit.seq}: ${previewCommit.message}` : 'Commit diff'}
+        subtitle={
+          previewCommit
+            ? `${new Date(previewCommit.time).toLocaleString()} · ${previewCommit.device}`
+            : undefined
+        }
         wide
       >
-        {previewState ? (
-          <div className="space-y-3 text-[13px]">
-            <div className="grid grid-cols-3 gap-2 p-3 bg-[var(--surface-subtle)] rounded-[var(--radius)] tabular">
-              <div>
-                Sessions:{' '}
-                <strong>{Object.keys((previewState.sessions as Record<string, unknown>) || {}).length}</strong>
-              </div>
-              <div>
-                Topics:{' '}
-                <strong>{Object.keys((previewState.curriculum as Record<string, unknown>) || {}).length}</strong>
-              </div>
-              <div>
-                Daily logs:{' '}
-                <strong>{Object.keys((previewState.daily as Record<string, unknown>) || {}).length}</strong>
-              </div>
+        {previewCommit && (
+          <div className="space-y-4 text-[13px]">
+            <div className="flex items-center justify-between">
+              <span className="text-[var(--text-muted)]">
+                {previewFullState
+                  ? 'Full reconstructed state at this commit'
+                  : `Changes made (${Object.keys(previewCommit.after || {}).length} path(s))`}
+              </span>
+              <Button
+                size="sm"
+                onClick={() => setPreviewFullState((v) => !v)}
+              >
+                {previewFullState ? 'Show diff only' : 'Show full state'}
+              </Button>
             </div>
-            <pre className="p-3 bg-[var(--bg)] border border-[var(--border)] rounded-[var(--radius)] max-h-80 overflow-auto text-[12px] font-mono">
-              {JSON.stringify(previewState, null, 2)}
-            </pre>
+
+            {!previewFullState ? (
+              Object.keys(previewCommit.after || {}).length === 0 ? (
+                <p className="text-[var(--text-muted)]">
+                  Snapshot / checkpoint commit (no field diff).
+                </p>
+              ) : (
+                <div className="border border-[var(--border)] rounded-[var(--radius)] divide-y divide-[var(--border)] max-h-80 overflow-auto">
+                  {Object.keys(previewCommit.after || {}).map((pathKey) => (
+                    <div key={pathKey} className="p-3 space-y-1.5">
+                      <div className="font-mono text-[12px] font-semibold text-[var(--accent)]">
+                        {pathKey}
+                      </div>
+                      <div className="grid sm:grid-cols-2 gap-2 text-[12px] font-mono">
+                        <div className="p-2 bg-[var(--status-red-bg)] rounded-[var(--radius)] overflow-auto max-h-36">
+                          <div className="text-[var(--status-red)] font-semibold mb-1">Before</div>
+                          <pre className="whitespace-pre-wrap">
+                            {JSON.stringify(previewCommit.before?.[pathKey] ?? null, null, 2)}
+                          </pre>
+                        </div>
+                        <div className="p-2 bg-[var(--status-green-bg)] rounded-[var(--radius)] overflow-auto max-h-36">
+                          <div className="text-[var(--status-green)] font-semibold mb-1">After</div>
+                          <pre className="whitespace-pre-wrap">
+                            {JSON.stringify(previewCommit.after?.[pathKey] ?? null, null, 2)}
+                          </pre>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : previewState ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-3 gap-2 p-3 bg-[var(--surface-subtle)] rounded-[var(--radius)] tabular">
+                  <div>
+                    Sessions:{' '}
+                    <strong>{Object.keys((previewState.sessions as Record<string, unknown>) || {}).length}</strong>
+                  </div>
+                  <div>
+                    Topics:{' '}
+                    <strong>{Object.keys((previewState.curriculum as Record<string, unknown>) || {}).length}</strong>
+                  </div>
+                  <div>
+                    Daily logs:{' '}
+                    <strong>{Object.keys((previewState.daily as Record<string, unknown>) || {}).length}</strong>
+                  </div>
+                </div>
+                <pre className="p-3 bg-[var(--bg)] border border-[var(--border)] rounded-[var(--radius)] max-h-80 overflow-auto text-[12px] font-mono">
+                  {JSON.stringify(previewState, null, 2)}
+                </pre>
+              </div>
+            ) : (
+              <p className="text-[var(--text-muted)]">
+                No baseline snapshot available before this commit.
+              </p>
+            )}
           </div>
-        ) : (
-          <p className="text-[13px] text-[var(--text-muted)]">
-            No baseline snapshot available before this commit.
-          </p>
         )}
       </Sheet>
 

@@ -83,4 +83,25 @@ describe('Immutable commits engine', () => {
     };
     expect(computeStateDigest(c1.nextDb)).not.toBe(savedDigest);
   });
+
+  it('strips undefined values from rtdbPatches so Firebase update() never rejects', () => {
+    const db0 = createEmptyDatabase();
+    const res = buildCommitUpdate(db0, 'Skip task', {
+      'daily/2027-01-01/tasks/t1': {
+        taskId: 't1',
+        status: 'skipped',
+        reason: 'Travel',
+        rescheduledTo: undefined,
+        minutes: undefined,
+      },
+    });
+    const serialized = JSON.stringify(res.rtdbPatches);
+    expect(serialized).not.toContain('undefined');
+    const taskPatch = res.rtdbPatches['daily/2027-01-01/tasks/t1'] as Record<
+      string,
+      unknown
+    >;
+    expect('rescheduledTo' in taskPatch).toBe(false);
+    expect('minutes' in taskPatch).toBe(false);
+  });
 });

@@ -59,17 +59,37 @@ export function computeStateDigest(db: UserDatabase): string {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
+/**
+ * Recursively strips `undefined` properties (which Firebase RTDB `update()` rejects).
+ */
+export function stripUndefined<T>(value: T): T {
+  if (value === undefined) return null as T;
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefined(item)) as T;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (v !== undefined) {
+      out[k] = stripUndefined(v);
+    }
+  }
+  return out as T;
+}
+
 export function extractMutableSnapshot(db: UserDatabase): Record<string, unknown> {
-  return JSON.parse(
-    JSON.stringify({
-      curriculum: db.curriculum || {},
-      sessions: db.sessions || {},
-      plan: db.plan || { base: null, changes: {} },
-      daily: db.daily || {},
-      logs: db.logs || {},
-      settings: db.settings || {},
-    })
-  ) as Record<string, unknown>;
+  return stripUndefined(
+    JSON.parse(
+      JSON.stringify({
+        curriculum: db.curriculum || {},
+        sessions: db.sessions || {},
+        plan: db.plan || { base: null, changes: {} },
+        daily: db.daily || {},
+        logs: db.logs || {},
+        settings: db.settings || {},
+      })
+    ) as Record<string, unknown>
+  );
 }
 
 /**
@@ -96,10 +116,11 @@ export function buildCommitUpdate(
   const before: Record<string, unknown> = {};
   const after: Record<string, unknown> = {};
 
-  for (const [path, val] of Object.entries(patches)) {
-    before[path] = getAtPath(prevDb, path);
-    after[path] = val === undefined ? null : val;
-    setAtPath(nextDb, path, val);
+  for (const [path, rawVal] of Object.entries(patches)) {
+    const cleanVal = rawVal === undefined ? null : stripUndefined(rawVal);
+    before[path] = stripUndefined(getAtPath(prevDb, path));
+    after[path] = cleanVal;
+    setAtPath(nextDb, path, cleanVal);
   }
 
   const existingCommits = Object.values(prevDb.commits || {});
@@ -111,7 +132,7 @@ export function buildCommitUpdate(
   nextDb.meta = { ...nextDb.meta, lastCommitDigest: digest };
 
   const includeSnapshot = options.forceSnapshot || seq === 1 || seq % 10 === 0;
-  const commitEntry: CommitEntry = {
+  const commitEntry: CommitEntry = stripUndefined({
     id: commitId,
     seq,
     time: nowMs,
@@ -120,15 +141,16 @@ export function buildCommitUpdate(
     before,
     after,
     ...(includeSnapshot ? { snapshot: extractMutableSnapshot(nextDb) } : {}),
-  };
+  });
 
   nextDb.commits = { ...(nextDb.commits || {}), [commitId]: commitEntry };
 
-  const rtdbPatches: Record<string, unknown> = {
-    ...patches,
-    [`commits/${commitId}`]: commitEntry,
-    'meta/lastCommitDigest': digest,
-  };
+  const rtdbPatches: Record<string, unknown> = {};
+  for (const [path, rawVal] of Object.entries(patches)) {
+    rtdbPatches[path] = rawVal === undefined ? null : stripUndefined(rawVal);
+  }
+  rtdbPatches[`commits/${commitId}`] = commitEntry;
+  rtdbPatches['meta/lastCommitDigest'] = digest;
 
   return { nextDb, commitEntry, rtdbPatches };
 }

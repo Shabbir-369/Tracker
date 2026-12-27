@@ -147,15 +147,22 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
     }
   };
 
-  const handleDoneClick = (task: ScheduledTask) => {
+  const handleDoneClick = async (task: ScheduledTask) => {
     if (task.area === 'setup') {
-      void saveLog({
-        kind: 'task_status',
-        date: selectedDate,
-        taskId: task.id,
-        status: 'done',
-        minutes: task.estimateMinutes,
-      }).then((undo) => showToast('Completed', { tone: 'success', undo }));
+      try {
+        const undo = await saveLog({
+          kind: 'task_status',
+          date: selectedDate,
+          taskId: task.id,
+          status: 'done',
+          minutes: task.estimateMinutes,
+        });
+        showToast('Completed', { tone: 'success', undo });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to save', {
+          tone: 'error',
+        });
+      }
       return;
     }
 
@@ -177,26 +184,38 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
   };
 
   const handleSkipSubmit = async (task: ScheduledTask) => {
-    const undo = await saveLog({
-      kind: 'task_status',
-      date: selectedDate,
-      taskId: task.id,
-      status: 'skipped',
-      reason: skipReason.trim() || 'Skipped',
-    });
-    setSkipTaskId(null);
-    setSkipReason('');
-    showToast('Task skipped', { undo });
+    try {
+      const undo = await saveLog({
+        kind: 'task_status',
+        date: selectedDate,
+        taskId: task.id,
+        status: 'skipped',
+        reason: skipReason.trim() || 'Skipped',
+      });
+      setSkipTaskId(null);
+      setSkipReason('');
+      showToast('Task skipped', { undo });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to skip', {
+        tone: 'error',
+      });
+    }
   };
 
   const handleUndoTask = async (task: ScheduledTask) => {
-    await saveLog({
-      kind: 'task_status',
-      date: selectedDate,
-      taskId: task.id,
-      status: 'pending',
-    });
-    showToast('Restored to pending');
+    try {
+      await saveLog({
+        kind: 'task_status',
+        date: selectedDate,
+        taskId: task.id,
+        status: 'pending',
+      });
+      showToast('Restored to pending');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to undo', {
+        tone: 'error',
+      });
+    }
   };
 
   const handleApproveRule = async () => {
