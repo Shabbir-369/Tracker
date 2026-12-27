@@ -98,11 +98,24 @@ test.describe('Placement 2027 Comprehensive Stress Test', () => {
     await page.getByRole('button', { name: 'Done' }).nth(2).click();
     await expect(page.getByText('Log work')).toBeVisible();
     await page.getByRole('button', { name: 'Save' }).click();
-    await expect(page.getByText('Logged')).toBeVisible();
+    await expect(page.getByText('Logged', { exact: true })).toBeVisible();
+
+    // Test "This week" + "Split my week" + "Edit list" (add personal todo, reorder, remove)
+    await expect(page.getByRole('heading', { name: /This week \(Week 1\)/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Split my week' }).click();
+    await page.getByLabel('Busy').first().check();
+    await page.getByRole('button', { name: 'Accept split' }).click();
+    await expect(page.getByText('Week split saved to timetable')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Edit list' }).click();
+    await page.getByPlaceholder('Add your own todo...').fill('My personal todo');
+    await page.getByRole('button', { name: 'Add todo' }).click();
+    await expect(page.getByText('My personal todo')).toBeVisible();
+    await page.getByRole('button', { name: 'Done editing' }).click();
 
     // 45m compact mode toggle
     await page.getByRole('button', { name: '45m' }).click();
-    await expect(page.getByText('45m mode')).toBeVisible();
+    await expect(page.getByRole('button', { name: '45m mode' })).toBeVisible();
     await page.getByRole('button', { name: '45m mode' }).click();
 
     // Ctrl+K LogSheet: log add-two-integers + PR

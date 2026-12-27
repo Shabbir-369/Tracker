@@ -1,6 +1,9 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
@@ -9,9 +12,17 @@ import {
   Play,
   Plus,
   RotateCcw,
+  SlidersHorizontal,
+  X,
 } from 'lucide-react';
 import { useTracker } from '../data/repository';
-import { addDaysIST, formatISTDisplay, isSundayIST, todayIST } from '../engine/dates';
+import {
+  addDaysIST,
+  formatISTDisplay,
+  isSundayIST,
+  isWeekendIST,
+  todayIST,
+} from '../engine/dates';
 import {
   buildCompactDay,
   buildDaySchedule,
@@ -19,11 +30,22 @@ import {
   isTaskCompleted,
   type ScheduledTask,
 } from '../engine/scheduler';
-import { extractSlug, indexCurriculumBySlug, summarizeProblemSessions } from '../engine/dsa';
-import { computeRunningStatus, evaluatePlanRules } from '../engine/analytics';
+import {
+  computeStudyStreak,
+  extractSlug,
+  indexCurriculumBySlug,
+  summarizeProblemSessions,
+} from '../engine/dsa';
+import {
+  compute14DayForecast,
+  computeRunningStatus,
+  evaluatePlanRules,
+} from '../engine/analytics';
+import { computeWeeklySummary, detectGapDays } from '../engine/weekly';
 import type { LogSheetKind, LogSheetPrefill } from '../components/LogSheet';
+import { SplitWeekSheet } from '../components/SplitWeekSheet';
 import { Button } from '../ui/Button';
-import { Input, Textarea } from '../ui/Input';
+import { Input, Select, Textarea } from '../ui/Input';
 import { EmptyState } from '../ui/EmptyState';
 import { useToast } from '../ui/Toast';
 
@@ -57,13 +79,21 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
 
   const [selectedDate, setSelectedDate] = useState<string>(() => todayIST());
   const [compactMode, setCompactMode] = useState(false);
+  const [editListMode, setEditListMode] = useState(false);
+  const [splitOpen, setSplitOpen] = useState(false);
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [skipTaskId, setSkipTaskId] = useState<string | null>(null);
   const [skipReason, setSkipReason] = useState('');
   const [showBacklog, setShowBacklog] = useState(false);
   const [revealedMistakes, setRevealedMistakes] = useState<Record<string, boolean>>({});
 
-  // Sunday review state (shown on Today when selectedDate is Sunday)
+  // Custom todo & weekly pick state
+  const [newTodoTitle, setNewTodoTitle] = useState('');
+  const [newTodoMins, setNewTodoMins] = useState('30');
+  const [newTodoIsPersonal, setNewTodoIsPersonal] = useState(true);
+  const [weekPickKey, setWeekPickKey] = useState('');
+
+  // Sunday review state
   const [workedWell, setWorkedWell] = useState('');
   const [slowedDown, setSlowedDown] = useState('');
   const [nextFocus, setNextFocus] = useState('');
@@ -84,6 +114,18 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
     return computeRunningStatus(selectedDate, effectivePlan, db.sessions, semantics);
   }, [selectedDate, effectivePlan, db.sessions, semantics]);
 
+  const weeklySummary = useMemo(() => {
+    if (!effectivePlan) return null;
+    return computeWeeklySummary(
+      selectedDate,
+      effectivePlan,
+      db.sessions,
+      db.daily,
+      db.logs,
+      semantics
+    );
+  }, [selectedDate, effectivePlan, db.sessions, db.daily, db.logs, semantics]);
+
   const rules = useMemo(() => {
     if (!effectivePlan) return [];
     return evaluatePlanRules(
@@ -95,6 +137,24 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
       semantics
     );
   }, [selectedDate, effectivePlan, db.sessions, db.daily, db.logs, semantics]);
+
+  const streak = useMemo(
+    () => computeStudyStreak(db.sessions, selectedDate),
+    [db.sessions, selectedDate]
+  );
+
+  const forecast = useMemo(
+    () =>
+      effectivePlan
+        ? compute14DayForecast(selectedDate, effectivePlan, db.sessions, semantics)
+        : null,
+    [selectedDate, effectivePlan, db.sessions, semantics]
+  );
+
+  const gapDays = useMemo(
+    () => detectGapDays(selectedDate, db.sessions, db.daily),
+    [selectedDate, db.sessions, db.daily]
+  );
 
   if (!effectivePlan || !schedule || !running) {
     return (
@@ -118,8 +178,22 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
   const dayLog = db.daily[selectedDate];
   const visibleTasks = compactMode ? buildCompactDay(schedule, 45) : schedule.tasks;
   const doneCount = visibleTasks.filter((t) => isTaskCompleted(t, dayLog)).length;
+  const skippedCount = visibleTasks.filter(
+    (t) => dayLog?.tasks?.[t.id]?.status === 'skipped'
+  ).length;
   const progressPct =
     visibleTasks.length === 0 ? 0 : Math.round((doneCount / visibleTasks.length) * 100);
+
+  const defaultAvailMins = isWeekendIST(selectedDate) ? 360 : 220;
+  const availableMinutes = dayLog?.availableMinutes ?? defaultAvailMins;
+  const plannedMinutes = visibleTasks
+    .filter((t) => !isTaskCompleted(t, dayLog) && dayLog?.tasks?.[t.id]?.status !== 'skipped')
+    .reduce((sum, t) => sum + t.estimateMinutes, 0);
+  const isOverbooked = plannedMinutes > availableMinutes;
+
+  const loggedMinutesToday = visibleTasks
+    .filter((t) => isTaskCompleted(t, dayLog))
+    .reduce((sum, t) => sum + (dayLog?.tasks?.[t.id]?.minutes ?? t.estimateMinutes), 0);
 
   const handleStartTaskTimer = async (task: ScheduledTask) => {
     try {
@@ -148,7 +222,7 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
   };
 
   const handleDoneClick = async (task: ScheduledTask) => {
-    if (task.area === 'setup') {
+    if (task.area === 'setup' || task.isCustom) {
       try {
         const undo = await saveLog({
           kind: 'task_status',
@@ -178,7 +252,10 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
       slug,
       problemName: matched?.problem.name || firstProb?.slug,
       url: matched?.problem.link || firstProb?.url,
-      title: task.area === 'dsa_new' || task.area === 'dsa_resolve' ? undefined : task.detail || task.title,
+      title:
+        task.area === 'dsa_new' || task.area === 'dsa_resolve'
+          ? undefined
+          : task.detail || task.title,
       durationMinutes: task.estimateMinutes,
     });
   };
@@ -218,11 +295,142 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
     }
   };
 
+  const handleMoveTask = async (idx: number, dir: -1 | 1) => {
+    const nextIdx = idx + dir;
+    if (nextIdx < 0 || nextIdx >= visibleTasks.length) return;
+    const order = visibleTasks.map((t) => t.id);
+    const [moved] = order.splice(idx, 1);
+    order.splice(nextIdx, 0, moved!);
+    try {
+      await saveLog({
+        kind: 'reorder_tasks',
+        date: selectedDate,
+        taskOrder: order,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to reorder', {
+        tone: 'error',
+      });
+    }
+  };
+
+  const handleRemoveTask = async (taskId: string) => {
+    try {
+      await saveLog({
+        kind: 'remove_task',
+        date: selectedDate,
+        taskId,
+      });
+      showToast('Removed from today (plan target unchanged)');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to remove', {
+        tone: 'error',
+      });
+    }
+  };
+
+  const handleAddTodo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTodoTitle.trim()) return;
+    try {
+      await saveLog({
+        kind: 'add_todo',
+        date: selectedDate,
+        todo: {
+          id: `todo_${Date.now().toString(36)}`,
+          title: newTodoTitle.trim(),
+          estimateMinutes: Math.max(5, Number(newTodoMins) || 30),
+          area: newTodoIsPersonal ? 'setup' : 'dsa_new',
+          isCustom: newTodoIsPersonal,
+        },
+      });
+      setNewTodoTitle('');
+      showToast('Added to today', { tone: 'success' });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to add todo', {
+        tone: 'error',
+      });
+    }
+  };
+
+  const handlePickFromWeek = async (areaKey: string) => {
+    const area = weeklySummary?.areas.find((a) => a.key === areaKey);
+    if (!area) return;
+    const areaMap: Record<string, { area: ScheduledTask['area']; mins: number }> = {
+      new_problems: { area: 'dsa_new', mins: 40 },
+      resolves: { area: 'dsa_resolve', mins: 20 },
+      lectures_dev: { area: 'development', mins: 60 },
+      core_cs: { area: 'core_cs', mins: 30 },
+      sql: { area: 'setup', mins: 20 },
+      aptitude: { area: 'aptitude', mins: 30 },
+      recordings: { area: 'recording', mins: 10 },
+      applications: { area: 'applications', mins: 30 },
+    };
+    const cfg = areaMap[areaKey] || { area: 'setup', mins: 30 };
+    try {
+      await saveLog({
+        kind: 'add_todo',
+        date: selectedDate,
+        todo: {
+          id: `pick_${areaKey}_${Date.now().toString(36)}`,
+          title: `${area.label} (from Week ${weeklySummary?.week.week})`,
+          estimateMinutes: cfg.mins,
+          area: cfg.area,
+          isCustom: false,
+        },
+      });
+      setWeekPickKey('');
+      showToast(`Added ${area.label} to today`, { tone: 'success' });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to add', {
+        tone: 'error',
+      });
+    }
+  };
+
+  const handleApplyRestartDay = async () => {
+    const removeIds = visibleTasks.map((t) => t.id);
+    try {
+      await saveLog({
+        kind: 'apply_restart_day',
+        date: selectedDate,
+        removeTaskIds: removeIds,
+        todos: [
+          {
+            id: `restart_resolve_${selectedDate}`,
+            title: 'Restart: 1 easy re-solve',
+            estimateMinutes: 20,
+            area: 'dsa_resolve',
+            isCustom: false,
+          },
+          {
+            id: `restart_new_${selectedDate}`,
+            title: 'Restart: 1 new problem',
+            estimateMinutes: 30,
+            area: 'dsa_new',
+            isCustom: false,
+          },
+        ],
+      });
+      showToast('Light restart list ready', { tone: 'success' });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to apply restart', {
+        tone: 'error',
+      });
+    }
+  };
+
   const handleApproveRule = async () => {
     const rule = rules[0];
     if (!rule?.proposedChange) return;
-    await addPlanChange(rule.proposedChange);
-    showToast('Plan updated from suggestion', { tone: 'success' });
+    try {
+      await addPlanChange(rule.proposedChange);
+      showToast('Plan updated from suggestion', { tone: 'success' });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update plan', {
+        tone: 'error',
+      });
+    }
   };
 
   const isSunday = isSundayIST(selectedDate);
@@ -245,7 +453,11 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
     const sums = summarizeProblemSessions(db.sessions, semantics);
     let solvedInWeek = 0;
     for (const s of sums.values()) {
-      if (s.firstSolvedDate && s.firstSolvedDate >= currentWeek.start && s.firstSolvedDate <= currentWeek.end) {
+      if (
+        s.firstSolvedDate &&
+        s.firstSolvedDate >= currentWeek.start &&
+        s.firstSolvedDate <= currentWeek.end
+      ) {
         solvedInWeek++;
       }
     }
@@ -255,26 +467,32 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
   const handleSaveSundayReview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentWeek) return;
-    const id = `rev_${currentWeek.week}_${selectedDate}`;
-    await upsertLog('reviews', id, {
-      id,
-      weekNumber: currentWeek.week,
-      date: selectedDate,
-      workedWell: workedWell.trim(),
-      slowedDown: slowedDown.trim(),
-      nextWeekFocus: nextFocus.trim(),
-      acceptedSuggestions: [],
-      createdAt: Date.now(),
-    });
-    setWorkedWell('');
-    setSlowedDown('');
-    setNextFocus('');
-    showToast('Sunday review saved', { tone: 'success' });
+    try {
+      const id = `rev_${currentWeek.week}_${selectedDate}`;
+      await upsertLog('reviews', id, {
+        id,
+        weekNumber: currentWeek.week,
+        date: selectedDate,
+        workedWell: workedWell.trim(),
+        slowedDown: slowedDown.trim(),
+        nextWeekFocus: nextFocus.trim(),
+        acceptedSuggestions: [],
+        createdAt: Date.now(),
+      });
+      setWorkedWell('');
+      setSlowedDown('');
+      setNextFocus('');
+      showToast('Sunday review saved', { tone: 'success' });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save review', {
+        tone: 'error',
+      });
+    }
   };
 
   return (
     <div className="max-w-[760px] mx-auto space-y-6">
-      {/* 1. Date and Status Line + Single Main Log Button */}
+      {/* 1. Date and Status Line + Main Log Button */}
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-3">
@@ -293,7 +511,7 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
               {running.label}
             </span>
           </div>
-          <div className="flex items-center gap-3 mt-1 text-[13px] text-[var(--text-muted)]">
+          <div className="flex flex-wrap items-center gap-3 mt-1 text-[13px] text-[var(--text-muted)]">
             <input
               type="date"
               value={selectedDate}
@@ -313,6 +531,16 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
               <Clock className="w-3.5 h-3.5" />
               <span>{compactMode ? '45m mode' : '45m'}</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setEditListMode((v) => !v)}
+              className={`inline-flex items-center gap-1 hover:text-[var(--text)] ${
+                editListMode ? 'text-[var(--accent)] font-medium' : ''
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>{editListMode ? 'Done editing' : 'Edit list'}</span>
+            </button>
           </div>
         </div>
 
@@ -321,13 +549,35 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
         </Button>
       </header>
 
-      {/* 2. One Progress Bar for the Day */}
+      {/* 2. Daily Progress Bar + Time Budget */}
       <div className="space-y-1.5">
-        <div className="flex justify-between text-[13px] text-[var(--text-muted)] tabular">
+        <div className="flex flex-wrap justify-between gap-2 text-[13px] text-[var(--text-muted)] tabular">
           <span>
             {doneCount} of {visibleTasks.length} completed
           </span>
-          <span>{progressPct}%</span>
+          <span className="flex items-center gap-3">
+            <span>
+              Remaining: {plannedMinutes}m / Available:{' '}
+              <input
+                type="number"
+                min={0}
+                max={960}
+                step={15}
+                aria-label="Available minutes today"
+                value={availableMinutes}
+                onChange={(e) =>
+                  void saveLog({
+                    kind: 'set_day_budget',
+                    date: selectedDate,
+                    availableMinutes: Math.max(0, Number(e.target.value) || 0),
+                  })
+                }
+                className="w-14 bg-transparent border-b border-[var(--border)] text-right tabular focus:outline-none focus:border-[var(--accent)]"
+              />
+              m
+            </span>
+            <span>{progressPct}%</span>
+          </span>
         </div>
         <div className="h-1.5 w-full bg-[var(--surface-subtle)] rounded-full overflow-hidden">
           <div
@@ -337,7 +587,32 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
         </div>
       </div>
 
-      {/* 3. One Suggestion at a Time (only when a rule fires) */}
+      {/* Overbooked Warning */}
+      {isOverbooked && (
+        <div className="border border-[var(--status-red)] bg-[var(--status-red-bg)] text-[var(--status-red)] rounded-[var(--radius)] px-4 py-2.5 flex items-center justify-between gap-3 text-[13px]">
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              Today has <strong>{plannedMinutes}m</strong> left, which exceeds your{' '}
+              <strong>{availableMinutes}m</strong> available. Use 45m mode or Split my week.
+            </span>
+          </span>
+        </div>
+      )}
+
+      {/* Quiet Gap Restart Prompt */}
+      {gapDays >= 3 && doneCount === 0 && (
+        <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]">
+          <span className="text-[var(--text-muted)]">
+            Returning after {gapDays} days? Start with a small restart day (1 re-solve + 1 problem).
+          </span>
+          <Button size="sm" onClick={() => void handleApplyRestartDay()}>
+            Use light restart
+          </Button>
+        </div>
+      )}
+
+      {/* Rule Suggestion (1 at a time) */}
       {rules.length > 0 && (
         <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]">
           <div className="min-w-0 flex-1">
@@ -352,209 +627,381 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
         </div>
       )}
 
-      {/* 4. Ordered Tasks (title, time estimate, Done, Skip; details expand on tap) */}
+      {/* 3. Today's Todo List */}
       <section
         aria-label="Daily tasks"
         className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] divide-y divide-[var(--border)]"
       >
-        {visibleTasks.map((task) => {
-          const entry = dayLog?.tasks?.[task.id];
-          const isDone = isTaskCompleted(task, dayLog);
-          const isSkipped = entry?.status === 'skipped';
-          const isExpanded = expandedTaskId === task.id;
-          const isDsaTask = task.area === 'dsa_new' || task.area === 'dsa_resolve';
+        {visibleTasks.length === 0 ? (
+          <div className="p-6 text-center text-[13px] text-[var(--text-muted)]">
+            No tasks on today&apos;s list. Add one below or pick from this week.
+          </div>
+        ) : (
+          visibleTasks.map((task, idx) => {
+            const entry = dayLog?.tasks?.[task.id];
+            const isDone = isTaskCompleted(task, dayLog);
+            const isSkipped = entry?.status === 'skipped';
+            const isExpanded = expandedTaskId === task.id;
+            const isDsaTask = task.area === 'dsa_new' || task.area === 'dsa_resolve';
 
-          return (
-            <div key={task.id} className="px-4 py-3 space-y-2">
-              <div className="flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => setExpandedTaskId(isExpanded ? null : task.id)}
-                  className="flex items-center gap-2.5 text-left min-w-0 flex-1"
-                >
-                  {isExpanded ? (
-                    <ChevronDown className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                  ) : (
-                    <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                  )}
-                  <span
-                    className={`text-[15px] font-medium leading-snug ${
-                      isDone || isSkipped ? 'line-through text-[var(--text-muted)]' : ''
-                    }`}
+            return (
+              <div key={task.id} className="px-4 py-3 space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedTaskId(isExpanded ? null : task.id)}
+                    className="flex items-center gap-2.5 text-left min-w-0 flex-1"
                   >
-                    {task.title}
-                  </span>
-                  <span className="text-[13px] text-[var(--text-muted)] tabular shrink-0">
-                    {task.estimateMinutes}m
-                  </span>
-                  {isSkipped && (
-                    <span className="text-[13px] text-[var(--text-muted)] truncate">
-                      ({entry?.reason})
+                    {isExpanded ? (
+                      <ChevronDown className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+                    )}
+                    <span
+                      className={`text-[15px] font-medium leading-snug ${
+                        isDone || isSkipped ? 'line-through text-[var(--text-muted)]' : ''
+                      }`}
+                    >
+                      {task.title}
                     </span>
-                  )}
-                </button>
+                    <span className="text-[13px] text-[var(--text-muted)] tabular shrink-0">
+                      {task.estimateMinutes}m
+                    </span>
+                    {task.isCustom && (
+                      <span className="text-[13px] text-[var(--text-muted)] shrink-0">
+                        · Personal
+                      </span>
+                    )}
+                    {isSkipped && (
+                      <span className="text-[13px] text-[var(--text-muted)] truncate">
+                        ({entry?.reason})
+                      </span>
+                    )}
+                  </button>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  {isSkipped || (!isDsaTask && isDone) ? (
-                    <Button size="sm" variant="ghost" onClick={() => void handleUndoTask(task)}>
-                      <RotateCcw className="w-3.5 h-3.5" /> Undo
-                    </Button>
-                  ) : isDsaTask && isDone ? (
-                    <span className="text-[13px] font-medium text-[var(--status-green)] inline-flex items-center gap-1 px-2">
-                      <Check className="w-3.5 h-3.5" /> Done
-                    </span>
-                  ) : (
-                    <>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {editListMode ? (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={idx === 0}
+                          onClick={() => void handleMoveTask(idx, -1)}
+                          aria-label={`Move ${task.title} up`}
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={idx === visibleTasks.length - 1}
+                          onClick={() => void handleMoveTask(idx, 1)}
+                          aria-label={`Move ${task.title} down`}
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => void handleRemoveTask(task.id)}
+                          aria-label={`Remove ${task.title}`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </Button>
+                      </>
+                    ) : isSkipped || (!isDsaTask && isDone) ? (
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => void handleStartTaskTimer(task)}
-                        title="Start timer"
-                        aria-label={`Start timer for ${task.title}`}
+                        onClick={() => void handleUndoTask(task)}
                       >
-                        <Play className="w-3.5 h-3.5" />
+                        <RotateCcw className="w-3.5 h-3.5" /> Undo
                       </Button>
-                      <Button size="sm" onClick={() => handleDoneClick(task)}>
-                        Done
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() =>
-                          setSkipTaskId(skipTaskId === task.id ? null : task.id)
-                        }
-                      >
-                        Skip
-                      </Button>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {skipTaskId === task.id && (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleSkipSubmit(task);
-                  }}
-                  className="pl-6 flex flex-wrap items-center gap-2"
-                >
-                  <div className="flex-1 min-w-[200px]">
-                    <Input
-                      autoFocus
-                      placeholder="Reason for skipping..."
-                      value={skipReason}
-                      onChange={(e) => setSkipReason(e.target.value)}
-                    />
+                    ) : isDsaTask && isDone ? (
+                      <span className="text-[13px] font-medium text-[var(--status-green)] inline-flex items-center gap-1 px-2">
+                        <Check className="w-3.5 h-3.5" /> Done
+                      </span>
+                    ) : (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => void handleStartTaskTimer(task)}
+                          title="Start timer"
+                          aria-label={`Start timer for ${task.title}`}
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                        </Button>
+                        <Button size="sm" onClick={() => void handleDoneClick(task)}>
+                          Done
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            setSkipTaskId(skipTaskId === task.id ? null : task.id)
+                          }
+                        >
+                          Skip
+                        </Button>
+                      </>
+                    )}
                   </div>
-                  <Button type="submit" size="sm" variant="primary">
-                    Confirm
-                  </Button>
-                </form>
-              )}
+                </div>
 
-              {isExpanded && (
-                <div className="pl-6 pt-1 space-y-2 text-[13px] text-[var(--text-muted)]">
-                  {task.detail && <p>{task.detail}</p>}
-                  {task.problems && task.problems.length > 0 && (
-                    <div className="border border-[var(--border)] rounded-[var(--radius)] divide-y divide-[var(--border)] bg-[var(--bg)]">
-                      {task.problems.map((prob) => {
-                        const slug = extractSlug(prob.slug || prob.url);
-                        const indexed = curriculumBySlug.get(slug);
-                        const status =
-                          indexed?.problem.latestStatus ||
-                          db.settings.statuses[0] ||
-                          'Not Touched';
-                        const mistakeSession = indexed
-                          ? Object.values(db.sessions).find(
-                              (s) => !s.deletedAt && s.problemId === indexed.problemId && s.mistakeNote
-                            )
-                          : undefined;
+                {skipTaskId === task.id && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleSkipSubmit(task);
+                    }}
+                    className="pl-6 flex flex-wrap items-center gap-2"
+                  >
+                    <div className="flex-1 min-w-[200px]">
+                      <Input
+                        autoFocus
+                        placeholder="Reason for skipping..."
+                        value={skipReason}
+                        onChange={(e) => setSkipReason(e.target.value)}
+                      />
+                    </div>
+                    <Button type="submit" size="sm" variant="primary">
+                      Confirm
+                    </Button>
+                  </form>
+                )}
 
-                        return (
-                          <div
-                            key={slug}
-                            className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[var(--text)]"
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <a
-                                href={prob.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="font-medium text-[var(--accent)] hover:underline inline-flex items-center gap-1 truncate"
-                              >
-                                <span>{indexed?.problem.name || prob.slug}</span>
-                                <ExternalLink className="w-3 h-3 shrink-0" />
-                              </a>
-                              <span className="text-[13px] text-[var(--text-muted)]">
-                                {status}
-                              </span>
-                            </div>
+                {isExpanded && (
+                  <div className="pl-6 pt-1 space-y-2 text-[13px] text-[var(--text-muted)]">
+                    {task.detail && <p>{task.detail}</p>}
+                    {task.problems && task.problems.length > 0 && (
+                      <div className="border border-[var(--border)] rounded-[var(--radius)] divide-y divide-[var(--border)] bg-[var(--bg)]">
+                        {task.problems.map((prob) => {
+                          const slug = extractSlug(prob.slug || prob.url);
+                          const indexed = curriculumBySlug.get(slug);
+                          const status =
+                            indexed?.problem.latestStatus ||
+                            db.settings.statuses[0] ||
+                            'Not Touched';
+                          const mistakeSession = indexed
+                            ? Object.values(db.sessions).find(
+                                (s) =>
+                                  !s.deletedAt &&
+                                  s.problemId === indexed.problemId &&
+                                  s.mistakeNote
+                              )
+                            : undefined;
 
-                            <div className="flex items-center gap-1.5">
-                              {mistakeSession?.mistakeNote && (
+                          return (
+                            <div
+                              key={slug}
+                              className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[var(--text)]"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <a
+                                  href={prob.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="font-medium text-[var(--accent)] hover:underline inline-flex items-center gap-1 truncate"
+                                >
+                                  <span>{indexed?.problem.name || prob.slug}</span>
+                                  <ExternalLink className="w-3 h-3 shrink-0" />
+                                </a>
+                                <span className="text-[13px] text-[var(--text-muted)]">
+                                  {status}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                {mistakeSession?.mistakeNote && (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() =>
+                                      setRevealedMistakes((prev) => ({
+                                        ...prev,
+                                        [slug]: !prev[slug],
+                                      }))
+                                    }
+                                  >
+                                    {revealedMistakes[slug]
+                                      ? mistakeSession.mistakeNote
+                                      : 'Mistake note'}
+                                  </Button>
+                                )}
                                 <Button
                                   size="sm"
                                   variant="ghost"
                                   onClick={() =>
-                                    setRevealedMistakes((prev) => ({
-                                      ...prev,
-                                      [slug]: !prev[slug],
-                                    }))
+                                    void startTimer({
+                                      type: 'problem',
+                                      topicId: indexed?.topicId || 'placement_plan',
+                                      subtopicId:
+                                        indexed?.subtopicId || 'placement_plan_extra',
+                                      problemId: indexed?.problemId || null,
+                                      topicName: indexed?.topicName || 'Placement Plan',
+                                      subtopicName:
+                                        indexed?.subtopicName || 'Plan Additions',
+                                      problemName: indexed?.problem.name || prob.slug,
+                                      link: prob.url,
+                                      estimateMinutes: 25,
+                                    }).catch((err) =>
+                                      showToast(
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Timer already running',
+                                        { tone: 'error' }
+                                      )
+                                    )
+                                  }
+                                  title="Start timer"
+                                >
+                                  <Play className="w-3.5 h-3.5" />
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  onClick={() =>
+                                    onOpenLogSheet({
+                                      kind: 'dsa',
+                                      date: selectedDate,
+                                      problemId: indexed?.problemId || null,
+                                      slug,
+                                      problemName: indexed?.problem.name || prob.slug,
+                                      url: prob.url,
+                                    })
                                   }
                                 >
-                                  {revealedMistakes[slug]
-                                    ? mistakeSession.mistakeNote
-                                    : 'Mistake note'}
+                                  Log
                                 </Button>
-                              )}
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() =>
-                                  void startTimer({
-                                    type: 'problem',
-                                    topicId: indexed?.topicId || 'placement_plan',
-                                    subtopicId:
-                                      indexed?.subtopicId || 'placement_plan_extra',
-                                    problemId: indexed?.problemId || null,
-                                    topicName: indexed?.topicName || 'Placement Plan',
-                                    subtopicName:
-                                      indexed?.subtopicName || 'Plan Additions',
-                                    problemName: indexed?.problem.name || prob.slug,
-                                  })
-                                }
-                                title="Start timer"
-                              >
-                                <Play className="w-3.5 h-3.5" />
-                              </Button>
-                              <Button
-                                size="sm"
-                                onClick={() =>
-                                  onOpenLogSheet({
-                                    kind: 'dsa',
-                                    date: selectedDate,
-                                    problemId: indexed?.problemId || null,
-                                    slug,
-                                    problemName: indexed?.problem.name || prob.slug,
-                                    url: prob.url,
-                                  })
-                                }
-                              >
-                                Log
-                              </Button>
+                              </div>
                             </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
       </section>
+
+      {/* Hand-build Today Controls (shown when Edit list is active) */}
+      {editListMode && (
+        <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-3">
+          <div className="text-[13px] font-medium">Build today&apos;s list</div>
+          <form onSubmit={(e) => void handleAddTodo(e)} className="flex flex-wrap gap-2">
+            <div className="flex-1 min-w-[180px]">
+              <Input
+                placeholder="Add your own todo..."
+                value={newTodoTitle}
+                onChange={(e) => setNewTodoTitle(e.target.value)}
+              />
+            </div>
+            <div className="w-20">
+              <Input
+                type="number"
+                min={5}
+                value={newTodoMins}
+                onChange={(e) => setNewTodoMins(e.target.value)}
+                aria-label="Todo minutes"
+              />
+            </div>
+            <label className="inline-flex items-center gap-1.5 text-[13px] px-2">
+              <input
+                type="checkbox"
+                checked={newTodoIsPersonal}
+                onChange={(e) => setNewTodoIsPersonal(e.target.checked)}
+              />
+              <span>Personal (outside plan)</span>
+            </label>
+            <Button type="submit" size="sm" variant="primary">
+              Add todo
+            </Button>
+          </form>
+
+          {weeklySummary && (
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border)]">
+              <div className="flex-1 min-w-[180px]">
+                <Select
+                  value={weekPickKey}
+                  onChange={(e) => setWeekPickKey(e.target.value)}
+                >
+                  <option value="">Pick an item from Week {weeklySummary.week.week}…</option>
+                  {weeklySummary.areas.map((a) => (
+                    <option key={a.key} value={a.key}>
+                      {a.label} ({a.remaining} remaining)
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <Button
+                size="sm"
+                disabled={!weekPickKey}
+                onClick={() => void handlePickFromWeek(weekPickKey)}
+              >
+                Add to today
+              </Button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 4. "This week" Dashboard */}
+      {weeklySummary && (
+        <section
+          aria-label="This week"
+          className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[18px] font-semibold">
+                This week (Week {weeklySummary.week.week})
+              </h2>
+              <p className="text-[13px] text-[var(--text-muted)] tabular">
+                {weeklySummary.week.start} – {weeklySummary.week.end} ·{' '}
+                {weeklySummary.daysLeftInWeek} day(s) left
+              </p>
+            </div>
+            <Button size="sm" onClick={() => setSplitOpen(true)}>
+              Split my week
+            </Button>
+          </div>
+
+          <div className="divide-y divide-[var(--border)] text-[13px]">
+            {weeklySummary.areas.map((area) => {
+              const pct =
+                area.target === 0
+                  ? 100
+                  : Math.min(100, Math.round((area.done / area.target) * 100));
+              return (
+                <div
+                  key={area.key}
+                  className="py-2 grid grid-cols-[120px_1fr_auto] items-center gap-3"
+                >
+                  <span className="font-medium truncate">{area.label}</span>
+                  <div className="h-1.5 bg-[var(--surface-subtle)] rounded-full overflow-hidden">
+                    <div
+                      className={`h-full ${
+                        area.done >= area.target
+                          ? 'bg-[var(--status-green)]'
+                          : 'bg-[var(--accent)]'
+                      }`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                  <span className="text-[var(--text-muted)] tabular text-right whitespace-nowrap">
+                    <strong className="text-[var(--text)]">{area.done}</strong> / {area.target}{' '}
+                    {area.unit}
+                    {area.remaining > 0 && ` · ${area.dailyPaceNeeded}/day`}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* 5. Backlog as One Quiet Line with Count */}
       {schedule.backlog.length > 0 && (
@@ -569,7 +1016,9 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
             ) : (
               <ChevronRight className="w-3.5 h-3.5" />
             )}
-            <span>Backlog: {schedule.backlog.length} uncompleted task(s) from earlier days</span>
+            <span>
+              Backlog: {schedule.backlog.length} uncompleted task(s) from earlier days
+            </span>
           </button>
 
           {showBacklog && (
@@ -622,7 +1071,26 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
         </div>
       )}
 
-      {/* 6. On Sunday, Weekly Review Appears Here */}
+      {/* 6. Quiet Motivation Strip (Streak, End-of-day Summary, Next Milestone) */}
+      <footer className="border-t border-[var(--border)] pt-4 flex flex-wrap items-center justify-between gap-3 text-[13px] text-[var(--text-muted)] tabular">
+        <span>
+          Streak: <strong className="text-[var(--text)]">{streak.current}d</strong> (longest{' '}
+          {streak.longest}d)
+        </span>
+        <span>
+          Today: <strong className="text-[var(--text)]">{doneCount}</strong> done
+          {skippedCount > 0 && ` · ${skippedCount} skipped`} ·{' '}
+          <strong className="text-[var(--text)]">{loggedMinutesToday}m</strong> logged
+        </span>
+        {forecast && (
+          <span>
+            Next halt: <strong className="text-[var(--text)]">{forecast.nextMilestoneLabel}</strong>
+            {forecast.projectedDate ? ` (${forecast.projectedDate})` : ''}
+          </span>
+        )}
+      </footer>
+
+      {/* 7. Sunday Weekly Review */}
       {isSunday && currentWeek && weekStats && (
         <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-5 space-y-4">
           <div className="flex items-baseline justify-between">
@@ -660,6 +1128,16 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
             </Button>
           </form>
         </section>
+      )}
+
+      {splitOpen && weeklySummary && (
+        <SplitWeekSheet
+          open={splitOpen}
+          onClose={() => setSplitOpen(false)}
+          startDate={selectedDate}
+          summary={weeklySummary}
+          plan={effectivePlan}
+        />
       )}
     </div>
   );

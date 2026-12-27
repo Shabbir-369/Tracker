@@ -34,7 +34,7 @@ Placement Journey Tracker turns a multi-month placement plan (`2027-01-01` to `2
 
 ## Highlights
 
-- **Daily checklist (`Today`):** Shows date, running status (`On time` / `N problems behind`), a daily progress bar, and ordered tasks with **Done** and **Skip** (with reason and undo).
+- **Week-first dashboard (`Today`):** Shows today's todo list, **"This week"** progress across all 8 areas (`new problems`, `re-solves`, `lectures/dev`, `core CS`, `SQL`, `aptitude`, `recordings`, `applications`) with daily pace needed, **"Split my week"** preview/approval (respecting busy days, available hours, fest/exam modes), hand-built list controls (add personal todo, pick from week, reorder, remove), overbooked warnings, and quiet motivation (streak, end-of-day summary, next milestone, gap restart).
 - **Derived DSA progress:** DSA tasks (`New problems` and `Re-solves`) compute progress (`1 of 3`) directly from logged sessions using `settings/statusSemantics`.
 - **Single `LogSheet` (`Ctrl+K`):** Log DSA problems (with curriculum search), Development, Speaking recordings (with filler WPM), Core CS, Aptitude, SQL 50, Pull Requests, and Mocks.
 - **Native DSA workspace (`/dsa`):** Hierarchical curriculum tree (Topics → Sub-topics → Problems) with CRUD, Official Striver A2Z sync, session history with filters, edit revision history (`history/`), and Trash/Restore.

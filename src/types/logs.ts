@@ -12,10 +12,23 @@ export interface DailyTaskCompletion {
   minutes?: number;
 }
 
+export interface CustomTodoItem {
+  id: string;
+  title: string;
+  estimateMinutes: number;
+  area?: string;
+  isCustom: boolean; // true = user's own todo (never counts toward plan targets)
+}
+
 export interface DailyLog {
   date: string; // YYYY-MM-DD
   tasks: Record<string, DailyTaskCompletion>;
   minutesByArea: Record<string, number>;
+  customTodos?: CustomTodoItem[];
+  removedTaskIds?: string[];
+  taskOrder?: string[];
+  availableMinutes?: number;
+  busy?: boolean;
   recording?: {
     done: boolean;
     wpm?: number;

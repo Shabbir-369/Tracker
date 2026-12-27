@@ -449,7 +449,19 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
           ? `Log DSA: ${input.problemName} (${input.status})`
           : input.kind === 'task_status'
             ? `Task ${input.taskId}: ${input.status}`
-            : `Log ${input.kind}`;
+            : input.kind === 'add_todo'
+              ? `Add todo: ${input.todo.title}`
+              : input.kind === 'remove_task'
+                ? `Remove task from ${input.date}`
+                : input.kind === 'reorder_tasks'
+                  ? `Reorder tasks on ${input.date}`
+                  : input.kind === 'set_day_budget'
+                    ? `Set available time on ${input.date}`
+                    : input.kind === 'apply_week_split'
+                      ? 'Apply Split my week'
+                      : input.kind === 'apply_restart_day'
+                        ? `Apply light restart on ${input.date}`
+                        : `Log ${input.kind}`;
       await commitMutation(label, patches, {
         mutationId: undo.sessionId || undo.logId,
       });

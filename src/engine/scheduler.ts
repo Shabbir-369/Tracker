@@ -43,6 +43,7 @@ export interface ScheduledTask {
   targetCount?: number;
   completedCount?: number;
   derivedDone?: boolean;
+  isCustom?: boolean;
 }
 
 export interface BacklogItem {
@@ -504,7 +505,34 @@ export function buildDaySchedule(
   }
 
   tasks.sort((a, b) => a.priority - b.priority);
-  const totalMinutes = tasks.reduce((s, t) => s + t.estimateMinutes, 0);
+
+  // Merge user-built todos & custom order / removals for dateKey (never lowers plan targets)
+  const dayOverride = dailyLogs[dateKey];
+  const removedSet = new Set(dayOverride?.removedTaskIds || []);
+  let finalTasks: ScheduledTask[] = tasks.filter((t) => !removedSet.has(t.id));
+
+  for (const ct of dayOverride?.customTodos || []) {
+    if (removedSet.has(ct.id)) continue;
+    finalTasks.push({
+      id: ct.id,
+      area: (ct.area as TaskArea) || 'setup',
+      title: ct.title,
+      estimateMinutes: ct.estimateMinutes,
+      priority: 10,
+      isCustom: ct.isCustom,
+    });
+  }
+
+  if (dayOverride?.taskOrder && dayOverride.taskOrder.length > 0) {
+    const orderIdx = new Map(dayOverride.taskOrder.map((id, i) => [id, i]));
+    finalTasks = [...finalTasks].sort((a, b) => {
+      const ia = orderIdx.get(a.id) ?? 9999;
+      const ib = orderIdx.get(b.id) ?? 9999;
+      return ia - ib || a.priority - b.priority;
+    });
+  }
+
+  const totalMinutes = finalTasks.reduce((s, t) => s + t.estimateMinutes, 0);
 
   return {
     date: dateKey,
@@ -512,7 +540,7 @@ export function buildDaySchedule(
     activeEvent,
     week,
     countdownDays: 0,
-    tasks,
+    tasks: finalTasks,
     backlog,
     totalMinutes,
   };

@@ -1,4 +1,5 @@
 import type {
+  CustomTodoItem,
   DailyTaskCompletion,
   LogsCollection,
   UserDatabase,
@@ -117,6 +118,41 @@ export type LogInput =
       reason?: string;
       rescheduledTo?: string;
       minutes?: number;
+    }
+  | {
+      kind: 'add_todo';
+      date: string;
+      todo: CustomTodoItem;
+    }
+  | {
+      kind: 'remove_task';
+      date: string;
+      taskId: string;
+    }
+  | {
+      kind: 'reorder_tasks';
+      date: string;
+      taskOrder: string[];
+    }
+  | {
+      kind: 'set_day_budget';
+      date: string;
+      availableMinutes: number;
+    }
+  | {
+      kind: 'apply_week_split';
+      days: {
+        date: string;
+        busy: boolean;
+        availableMinutes: number;
+        todos: CustomTodoItem[];
+      }[];
+    }
+  | {
+      kind: 'apply_restart_day';
+      date: string;
+      todos: CustomTodoItem[];
+      removeTaskIds: string[];
     };
 
 export interface UndoToken {
@@ -481,6 +517,79 @@ export function applySaveLog(
     patches[`daily/${dateKey}/tasks/${input.taskId}`] = completion;
     undo.dailyDate = dateKey;
     undo.taskId = input.taskId;
+  } else if (input.kind === 'add_todo') {
+    const dateKey = input.date;
+    if (!nextDb.daily[dateKey]) {
+      nextDb.daily[dateKey] = { date: dateKey, tasks: {}, minutesByArea: {} };
+      patches[`daily/${dateKey}/date`] = dateKey;
+    }
+    const cur = nextDb.daily[dateKey]!;
+    const nextTodos = [...(cur.customTodos || []), input.todo];
+    cur.customTodos = nextTodos;
+    patches[`daily/${dateKey}/customTodos`] = nextTodos;
+  } else if (input.kind === 'remove_task') {
+    const dateKey = input.date;
+    if (!nextDb.daily[dateKey]) {
+      nextDb.daily[dateKey] = { date: dateKey, tasks: {}, minutesByArea: {} };
+      patches[`daily/${dateKey}/date`] = dateKey;
+    }
+    const cur = nextDb.daily[dateKey]!;
+    const isCustomItem = (cur.customTodos || []).some((c) => c.id === input.taskId);
+    if (isCustomItem) {
+      const nextTodos = (cur.customTodos || []).filter((c) => c.id !== input.taskId);
+      cur.customTodos = nextTodos;
+      patches[`daily/${dateKey}/customTodos`] = nextTodos;
+    } else {
+      const nextRemoved = [...new Set([...(cur.removedTaskIds || []), input.taskId])];
+      cur.removedTaskIds = nextRemoved;
+      patches[`daily/${dateKey}/removedTaskIds`] = nextRemoved;
+    }
+  } else if (input.kind === 'reorder_tasks') {
+    const dateKey = input.date;
+    if (!nextDb.daily[dateKey]) {
+      nextDb.daily[dateKey] = { date: dateKey, tasks: {}, minutesByArea: {} };
+      patches[`daily/${dateKey}/date`] = dateKey;
+    }
+    nextDb.daily[dateKey]!.taskOrder = input.taskOrder;
+    patches[`daily/${dateKey}/taskOrder`] = input.taskOrder;
+  } else if (input.kind === 'set_day_budget') {
+    const dateKey = input.date;
+    if (!nextDb.daily[dateKey]) {
+      nextDb.daily[dateKey] = { date: dateKey, tasks: {}, minutesByArea: {} };
+      patches[`daily/${dateKey}/date`] = dateKey;
+    }
+    nextDb.daily[dateKey]!.availableMinutes = input.availableMinutes;
+    patches[`daily/${dateKey}/availableMinutes`] = input.availableMinutes;
+  } else if (input.kind === 'apply_week_split') {
+    for (const d of input.days) {
+      if (!nextDb.daily[d.date]) {
+        nextDb.daily[d.date] = { date: d.date, tasks: {}, minutesByArea: {} };
+        patches[`daily/${d.date}/date`] = d.date;
+      }
+      const cur = nextDb.daily[d.date]!;
+      // Keep user's own custom todos (isCustom: true), replace previous split todos
+      const userCustoms = (cur.customTodos || []).filter((c) => c.isCustom);
+      const nextTodos = [...userCustoms, ...d.todos];
+      cur.busy = d.busy;
+      cur.availableMinutes = d.availableMinutes;
+      cur.customTodos = nextTodos;
+      patches[`daily/${d.date}/busy`] = d.busy;
+      patches[`daily/${d.date}/availableMinutes`] = d.availableMinutes;
+      patches[`daily/${d.date}/customTodos`] = nextTodos;
+    }
+  } else if (input.kind === 'apply_restart_day') {
+    const dateKey = input.date;
+    if (!nextDb.daily[dateKey]) {
+      nextDb.daily[dateKey] = { date: dateKey, tasks: {}, minutesByArea: {} };
+      patches[`daily/${dateKey}/date`] = dateKey;
+    }
+    const cur = nextDb.daily[dateKey]!;
+    const nextRemoved = [...new Set([...(cur.removedTaskIds || []), ...input.removeTaskIds])];
+    const nextTodos = [...(cur.customTodos || []), ...input.todos];
+    cur.removedTaskIds = nextRemoved;
+    cur.customTodos = nextTodos;
+    patches[`daily/${dateKey}/removedTaskIds`] = nextRemoved;
+    patches[`daily/${dateKey}/customTodos`] = nextTodos;
   }
 
   return { nextDb, undo, patches };
