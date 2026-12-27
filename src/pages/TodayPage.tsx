@@ -42,6 +42,7 @@ import {
   evaluatePlanRules,
 } from '../engine/analytics';
 import { computeWeeklySummary, detectGapDays } from '../engine/weekly';
+import { lastBackupDaysAgo, shouldShowSundayBackupReminder } from '../data/backup';
 import type { LogSheetKind, LogSheetPrefill } from '../components/LogSheet';
 import { SplitWeekSheet } from '../components/SplitWeekSheet';
 import { Button } from '../ui/Button';
@@ -71,6 +72,7 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
     db,
     effectivePlan,
     saveLog,
+    exportFullBackupJson,
     startTimer,
     addPlanChange,
     upsertLog,
@@ -624,6 +626,37 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
               {rules[0]!.actionLabel}
             </Button>
           )}
+        </div>
+      )}
+
+      {/* Sunday Backup Reminder (after 7+ days) */}
+      {shouldShowSundayBackupReminder(selectedDate, db.meta?.lastBackupAt) && (
+        <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]">
+          <span className="text-[var(--text-muted)]">
+            {(() => {
+              const daysAgo = lastBackupDaysAgo(selectedDate, db.meta?.lastBackupAt);
+              return daysAgo === null
+                ? 'Weekly backup reminder: You have not downloaded a JSON backup yet.'
+                : `Weekly backup reminder: Last backup was ${daysAgo} days ago.`;
+            })()}
+          </span>
+          <Button
+            size="sm"
+            onClick={() => {
+              void exportFullBackupJson().then((json) => {
+                const blob = new Blob([json], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `placement-backup-${selectedDate}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+                showToast('Full JSON backup downloaded', { tone: 'success' });
+              });
+            }}
+          >
+            Export JSON backup
+          </Button>
         </div>
       )}
 

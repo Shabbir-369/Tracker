@@ -49,8 +49,10 @@ import {
 } from '../engine/dsa';
 import { applyPlanChanges } from '../engine/scheduler';
 import {
+  buildFullBackupRestorePatches,
   createEmptyDatabase,
   CURRENT_SCHEMA_VERSION,
+  exportDatabaseJson,
   fetchAndBuildOfficialA2Z,
   OFFICIAL_A2Z_SOURCE,
   rebuildLatestStatusesInCurriculum,
@@ -166,6 +168,7 @@ export interface TrackerContextValue {
   restoreToCommit: (commitId: string) => Promise<void>;
   mergeDuplicateProblems: () => Promise<number>;
   importPlanSeed: (jsonText: string) => Promise<void>;
+  exportFullBackupJson: () => Promise<string>;
   restoreBackup: (jsonText: string) => Promise<void>;
   syncOfficialA2Z: () => Promise<{ totalProblems: number; totalTopics: number }>;
   rebuildAllStatuses: () => Promise<void>;
@@ -866,33 +869,79 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     [db.curriculum, db.settings.statuses, commitMutation]
   );
 
+  const exportFullBackupJson = useCallback(async (): Promise<string> => {
+    const now = Date.now();
+    if (mode === 'local') {
+      const nextDb: UserDatabase = {
+        ...db,
+        meta: { ...db.meta, lastBackupAt: now },
+      };
+      commitLocal(() => nextDb);
+      return exportDatabaseJson(nextDb, displayName);
+    }
+    if (!clients || !user) {
+      throw new Error('Sign in with Google first to export your Firebase backup.');
+    }
+    const [commitsSnap, histSnap] = await Promise.all([
+      get(ref(clients.db, `users/${user.uid}/commits`)),
+      get(ref(clients.db, `users/${user.uid}/history`)),
+    ]);
+    await applyPatches({ 'meta/lastBackupAt': now });
+    const fullDb: UserDatabase = {
+      ...db,
+      commits: (commitsSnap.val() as Record<string, CommitEntry> | null) || {},
+      history: (histSnap.val() as UserDatabase['history'] | null) || {},
+      meta: { ...db.meta, lastBackupAt: now },
+    };
+    setDb((prev) => ({ ...prev, meta: { ...prev.meta, lastBackupAt: now } }));
+    return exportDatabaseJson(fullDb, db.settings.profile?.name?.trim() || user.displayName?.trim() || '');
+  }, [mode, db, commitLocal, clients, user, applyPatches]);
+
   const restoreBackup = useCallback(
     async (jsonText: string) => {
       const parsed = validateBackupJson(JSON.parse(jsonText));
-      const base = createEmptyDatabase();
-      const merged: UserDatabase = {
-        ...base,
-        ...parsed,
-        schemaVersion: CURRENT_SCHEMA_VERSION,
-        settings: { ...base.settings, ...(parsed.settings || {}) },
-        plan: { ...base.plan, ...(parsed.plan || {}) },
-        logs: { ...base.logs, ...(parsed.logs || {}) },
-      };
-      await commitMutation(
-        'Restore JSON backup',
-        {
-          schemaVersion: CURRENT_SCHEMA_VERSION,
-          curriculum: merged.curriculum,
-          sessions: merged.sessions,
-          plan: merged.plan,
-          daily: merged.daily,
-          logs: merged.logs,
-          settings: merged.settings,
-        },
-        { forceSnapshot: true }
+      if (mode === 'local') {
+        const { nextDb } = buildFullBackupRestorePatches(db, parsed);
+        saveLocalDb(nextDb);
+        setDb(nextDb);
+        setHistoryCommits(nextDb.commits || {});
+        setSaveState('saved');
+        return;
+      }
+      if (!clients || !user) {
+        throw new Error('Sign in with Google first to restore a backup.');
+      }
+      const [commitsSnap, histSnap] = await Promise.all([
+        get(ref(clients.db, `users/${user.uid}/commits`)),
+        get(ref(clients.db, `users/${user.uid}/history`)),
+      ]);
+      const existingCommits = (commitsSnap.val() as Record<string, CommitEntry> | null) || {};
+      const existingHist = (histSnap.val() as UserDatabase['history'] | null) || {};
+      const existingCommitIds = new Set(Object.keys(existingCommits));
+      const existingHistoryKeys = new Set<string>();
+      for (const [sid, revs] of Object.entries(existingHist)) {
+        for (const revId of Object.keys(revs || {})) {
+          existingHistoryKeys.add(`${sid}/${revId}`);
+        }
+      }
+      const existingPlanChangeIds = new Set(Object.keys(db.plan?.changes || {}));
+
+      const { nextDb, rtdbPatches } = buildFullBackupRestorePatches(
+        { ...db, commits: existingCommits, history: existingHist },
+        parsed,
+        existingCommitIds,
+        existingHistoryKeys,
+        existingPlanChangeIds
       );
+      await applyPatches(rtdbPatches);
+      const { commits: _omitC, ...lightDb } = nextDb;
+      void _omitC;
+      setDb(lightDb as UserDatabase);
+      if (historyLoaded) {
+        setHistoryCommits(nextDb.commits || {});
+      }
     },
-    [commitMutation]
+    [mode, db, clients, user, applyPatches, historyLoaded]
   );
 
   const syncOfficialA2Z = useCallback(async () => {
@@ -1270,6 +1319,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     restoreToCommit,
     mergeDuplicateProblems,
     importPlanSeed,
+    exportFullBackupJson,
     restoreBackup,
     syncOfficialA2Z,
     rebuildAllStatuses,

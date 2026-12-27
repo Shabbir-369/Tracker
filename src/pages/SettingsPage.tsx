@@ -2,9 +2,9 @@ import { useMemo, useState, type ChangeEvent } from 'react';
 import { Upload, Download, Trash2, History, Lock, RotateCcw } from 'lucide-react';
 import { useTracker } from '../data/repository';
 import {
-  exportDatabaseJson,
   exportSessionsCsv,
   formatPlanTitle,
+  lastBackupDaysAgo,
   runDataAudit,
   type DataAuditReport,
 } from '../data/backup';
@@ -57,6 +57,7 @@ export function SettingsPage() {
     signInWithGoogle,
     signOutUser,
     importPlanSeed,
+    exportFullBackupJson,
     restoreBackup,
     restoreToCommit,
     mergeDuplicateProblems,
@@ -132,14 +133,20 @@ export function SettingsPage() {
     e.target.value = '';
   };
 
-  const handleExportJson = () => {
-    const blob = new Blob([exportDatabaseJson(db, displayName)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `placement-backup-${todayIST()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExportJson = async () => {
+    try {
+      const json = await exportFullBackupJson();
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `placement-backup-${todayIST()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Full JSON backup downloaded', { tone: 'success' });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Export failed', { tone: 'error' });
+    }
   };
 
   const handleExportCsv = () => {
@@ -176,7 +183,7 @@ export function SettingsPage() {
       return;
     }
     try {
-      handleExportJson();
+      await handleExportJson();
       await setHistoryJsonUnlock(true);
       setJsonUnlocked(true);
       setUnlockPhrase('');
@@ -324,6 +331,17 @@ export function SettingsPage() {
             ? `Loaded: ${formatPlanTitle(effectivePlan.title, displayName)} (${effectivePlan.weeks.length} weeks)`
             : 'No plan loaded. Import plan-seed.json.'}
         </p>
+        {(() => {
+          const daysAgo = lastBackupDaysAgo(todayIST(), db.meta?.lastBackupAt);
+          return (
+            <p className="text-[13px] text-[var(--text-muted)] tabular">
+              Last backup:{' '}
+              {daysAgo === null
+                ? 'Never'
+                : `${daysAgo} day${daysAgo === 1 ? '' : 's'} ago`}
+            </p>
+          );
+        })()}
         <div className="flex flex-wrap gap-2">
           <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium bg-[var(--accent)] text-[var(--accent-fg)] rounded-[var(--radius)] cursor-pointer">
             <Upload className="w-3.5 h-3.5" />
@@ -335,7 +353,7 @@ export function SettingsPage() {
               className="hidden"
             />
           </label>
-          <Button size="sm" onClick={handleExportJson}>
+          <Button size="sm" onClick={() => void handleExportJson()}>
             <Download className="w-3.5 h-3.5" /> Export JSON
           </Button>
           <Button size="sm" onClick={handleExportCsv}>

@@ -7,6 +7,8 @@ import type {
   StatusSemantic,
 } from '../types/tracker';
 import { summarizeProblemSessions } from '../engine/dsa';
+import { daysBetweenIST, isSundayIST, toISTDateKey } from '../engine/dates';
+import { computeStateDigest, stripUndefined } from './commits';
 
 export const CURRENT_SCHEMA_VERSION = 1;
 export const OFFICIAL_A2Z_URL =
@@ -176,6 +178,95 @@ export function validateBackupJson(raw: unknown): Partial<UserDatabase> {
     validatePlanSeed(obj.plan.base);
   }
   return obj;
+}
+
+export function shouldShowSundayBackupReminder(
+  dateKey: string,
+  lastBackupAt?: number | null
+): boolean {
+  if (!isSundayIST(dateKey)) return false;
+  if (!lastBackupAt) return true;
+  return daysBetweenIST(toISTDateKey(lastBackupAt), dateKey) >= 7;
+}
+
+export function lastBackupDaysAgo(
+  dateKey: string,
+  lastBackupAt?: number | null
+): number | null {
+  if (!lastBackupAt) return null;
+  return Math.max(0, daysBetweenIST(toISTDateKey(lastBackupAt), dateKey));
+}
+
+export function buildFullBackupRestorePatches(
+  currentDb: UserDatabase,
+  parsed: Partial<UserDatabase>,
+  existingCommitIds: Set<string> = new Set(),
+  existingHistoryKeys: Set<string> = new Set(),
+  existingPlanChangeIds: Set<string> = new Set()
+): {
+  nextDb: UserDatabase;
+  rtdbPatches: Record<string, unknown>;
+} {
+  const base = createEmptyDatabase();
+  const nextDb: UserDatabase = {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    curriculum: parsed.curriculum ?? {},
+    sessions: parsed.sessions ?? {},
+    history: { ...(currentDb.history || {}), ...(parsed.history || {}) },
+    commits: { ...(currentDb.commits || {}), ...(parsed.commits || {}) },
+    activeTimer: parsed.activeTimer ?? null,
+    settings: { ...base.settings, ...(parsed.settings || {}) },
+    meta: { ...(parsed.meta || {}) },
+    plan: {
+      base: parsed.plan?.base ?? null,
+      changes: { ...(currentDb.plan?.changes || {}), ...(parsed.plan?.changes || {}) },
+    },
+    daily: parsed.daily ?? {},
+    logs: { ...base.logs, ...(parsed.logs || {}) },
+  };
+
+  if (!nextDb.meta.lastCommitDigest) {
+    nextDb.meta.lastCommitDigest = computeStateDigest(nextDb);
+  }
+  if (!nextDb.meta.lastCommitSeq && nextDb.commits) {
+    const maxSeq = Object.values(nextDb.commits).reduce(
+      (m, c) => Math.max(m, c?.seq || 0),
+      0
+    );
+    if (maxSeq > 0) nextDb.meta.lastCommitSeq = maxSeq;
+  }
+
+  const rtdbPatches: Record<string, unknown> = {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    curriculum: stripUndefined(nextDb.curriculum),
+    sessions: stripUndefined(nextDb.sessions),
+    activeTimer: stripUndefined(nextDb.activeTimer),
+    settings: stripUndefined(nextDb.settings),
+    meta: stripUndefined(nextDb.meta),
+    daily: stripUndefined(nextDb.daily),
+    logs: stripUndefined(nextDb.logs),
+    'plan/base': stripUndefined(nextDb.plan.base),
+  };
+
+  for (const [cid, ch] of Object.entries(parsed.plan?.changes || {})) {
+    if (!existingPlanChangeIds.has(cid)) {
+      rtdbPatches[`plan/changes/${cid}`] = stripUndefined(ch);
+    }
+  }
+  for (const [cid, entry] of Object.entries(parsed.commits || {})) {
+    if (!existingCommitIds.has(cid)) {
+      rtdbPatches[`commits/${cid}`] = stripUndefined(entry);
+    }
+  }
+  for (const [sid, revs] of Object.entries(parsed.history || {})) {
+    for (const [revId, rev] of Object.entries(revs || {})) {
+      if (!existingHistoryKeys.has(`${sid}/${revId}`)) {
+        rtdbPatches[`history/${sid}/${revId}`] = stripUndefined(rev);
+      }
+    }
+  }
+
+  return { nextDb, rtdbPatches };
 }
 
 interface A2ZRow {
