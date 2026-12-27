@@ -314,9 +314,60 @@ export function reconstructStateAtCommit(
     unknown
   >;
 
+  // Recover the exact static fallbacks (plan/base & curriculum) as they stood at `snapIdx`
+  // by rewinding all commits from HEAD down to `snapIdx + 1`.
+  const staticAtSnap: { plan?: { base?: PlanSeed | null }; curriculum?: CurriculumTree } = {
+    plan: {
+      base: fallbacks?.planBase
+        ? (JSON.parse(JSON.stringify(fallbacks.planBase)) as PlanSeed)
+        : null,
+    },
+    curriculum: fallbacks?.curriculum
+      ? (JSON.parse(JSON.stringify(fallbacks.curriculum)) as CurriculumTree)
+      : {},
+  };
+
+  for (let i = sorted.length - 1; i > snapIdx; i--) {
+    const c = sorted[i]!;
+    if (Array.isArray(c.diffs)) {
+      for (let j = c.diffs.length - 1; j >= 0; j--) {
+        const d = c.diffs[j]!;
+        if (
+          d.path === 'plan' ||
+          d.path === 'plan/base' ||
+          d.path.startsWith('plan/base/') ||
+          d.path === 'curriculum' ||
+          d.path.startsWith('curriculum/')
+        ) {
+          const clonedBefore =
+            d.before !== undefined && d.before !== null
+              ? JSON.parse(JSON.stringify(d.before))
+              : d.before;
+          setAtPath(staticAtSnap, d.path, clonedBefore);
+        }
+      }
+    } else if (c.before) {
+      for (const [path, val] of Object.entries(c.before)) {
+        if (
+          path === 'plan' ||
+          path === 'plan/base' ||
+          path.startsWith('plan/base/') ||
+          path === 'curriculum' ||
+          path.startsWith('curriculum/')
+        ) {
+          const clonedBefore =
+            val !== undefined && val !== null ? JSON.parse(JSON.stringify(val)) : val;
+          setAtPath(staticAtSnap, path, clonedBefore);
+        }
+      }
+    }
+  }
+
   if (state._omitStaticPlanBase) {
     const planObj = (state.plan as Record<string, unknown>) || {};
-    planObj.base = fallbacks?.planBase ? JSON.parse(JSON.stringify(fallbacks.planBase)) : null;
+    planObj.base = staticAtSnap.plan?.base
+      ? JSON.parse(JSON.stringify(staticAtSnap.plan.base))
+      : null;
     state.plan = planObj;
   }
   delete state._omitStaticPlanBase;
@@ -326,37 +377,44 @@ export function reconstructStateAtCommit(
     | undefined;
   delete state._a2zOverrides;
 
-  if (a2zOverrides && fallbacks?.curriculum) {
+  if (a2zOverrides && staticAtSnap.curriculum) {
     const curr = (state.curriculum as CurriculumTree) || {};
-    for (const [tid, t] of Object.entries(fallbacks.curriculum)) {
+    for (const [tid, t] of Object.entries(staticAtSnap.curriculum)) {
       if (t.source !== OFFICIAL_A2Z_SOURCE) continue;
+      const hadExistingTopic = Boolean(curr[tid]);
       const mergedTopic = curr[tid]
         ? JSON.parse(JSON.stringify(curr[tid]))
         : { ...JSON.parse(JSON.stringify(t)), subtopics: {} };
       mergedTopic.subtopics = mergedTopic.subtopics || {};
+      let addedTopicProblem = false;
       for (const [sid, s] of Object.entries(t.subtopics || {})) {
+        const hadExistingSub = Boolean(mergedTopic.subtopics[sid]);
         const mergedSub = mergedTopic.subtopics[sid]
           ? mergedTopic.subtopics[sid]
           : { ...JSON.parse(JSON.stringify(s)), problems: {} };
         mergedSub.problems = mergedSub.problems || {};
+        let addedSubProblem = false;
         for (const [pid, p] of Object.entries(s.problems || {})) {
           if (p.source === OFFICIAL_A2Z_SOURCE) {
             const ov = a2zOverrides[pid];
+            if (!ov) continue;
             mergedSub.problems[pid] = {
               ...p,
-              ...(ov
-                ? {
-                    latestStatus: ov.latestStatus ?? p.latestStatus,
-                    ...(ov.notes !== undefined ? { notes: ov.notes } : {}),
-                    ...(ov.tags !== undefined ? { tags: ov.tags } : {}),
-                  }
-                : {}),
+              latestStatus: ov.latestStatus ?? p.latestStatus,
+              ...(ov.notes !== undefined ? { notes: ov.notes } : {}),
+              ...(ov.tags !== undefined ? { tags: ov.tags } : {}),
             };
+            addedSubProblem = true;
+            addedTopicProblem = true;
           }
         }
-        mergedTopic.subtopics[sid] = mergedSub;
+        if (hadExistingSub || addedSubProblem) {
+          mergedTopic.subtopics[sid] = mergedSub;
+        }
       }
-      curr[tid] = mergedTopic;
+      if (hadExistingTopic || addedTopicProblem) {
+        curr[tid] = mergedTopic;
+      }
     }
     state.curriculum = curr;
   }
