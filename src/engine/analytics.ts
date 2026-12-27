@@ -58,7 +58,7 @@ export function computeRunningStatus(
   semantics: Record<string, StatusSemantic>
 ): RunningStatus {
   const expected = expectedNewProblemsByDate(dateKey, plan);
-  const actual = countUniqueNewProblemsSolved(sessions, semantics);
+  const actual = countUniqueNewProblemsSolved(sessions, semantics, dateKey);
   const delta = actual - expected;
 
   if (dateKey < (plan.start || '2027-01-01')) {
@@ -119,7 +119,7 @@ export function compute14DayForecast(
   sessions: Record<string, SessionRecord>,
   semantics: Record<string, StatusSemantic>
 ): ForecastResult {
-  const actual = countUniqueNewProblemsSolved(sessions, semantics);
+  const actual = countUniqueNewProblemsSolved(sessions, semantics, dateKey);
   const windowStart = addDaysIST(dateKey, -13);
 
   const solvedInWindow = new Set<string>();

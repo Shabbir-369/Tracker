@@ -13,6 +13,7 @@ import {
   MoreVertical,
 } from 'lucide-react';
 import { useTracker } from '../data/repository';
+import { computeProblemStatusOverview } from '../engine/dsa';
 import { toISTDateKey } from '../engine/dates';
 import type { LogSheetPrefill } from '../components/LogSheet';
 import { Button } from '../ui/Button';
@@ -229,6 +230,17 @@ export function DsaPage({ onOpenLogSheet }: DsaPageProps) {
     });
   };
 
+  const statusOverview = useMemo(
+    () =>
+      computeProblemStatusOverview(
+        db.curriculum,
+        db.sessions,
+        db.settings.statusSemantics,
+        db.settings.statuses
+      ),
+    [db.curriculum, db.sessions, db.settings.statusSemantics, db.settings.statuses]
+  );
+
   const q = probSearch.trim().toLowerCase();
 
   return (
@@ -236,8 +248,10 @@ export function DsaPage({ onOpenLogSheet }: DsaPageProps) {
       <header className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[var(--border)]">
         <div>
           <h1 className="text-[24px] font-semibold tracking-tight">DSA</h1>
-          <p className="text-[13px] text-[var(--text-muted)]">
-            Curriculum problems and session history. Statistics live in Progress.
+          <p className="text-[13px] text-[var(--text-muted)] tabular">
+            {statusOverview.solvedCount} solved
+            {statusOverview.revisitCount > 0 && ` · ${statusOverview.revisitCount} to revisit`} ·{' '}
+            Curriculum problems and session history.
           </p>
         </div>
         <Button variant="primary" onClick={() => onOpenLogSheet({ kind: 'dsa' })}>
@@ -351,10 +365,9 @@ export function DsaPage({ onOpenLogSheet }: DsaPageProps) {
                 let totalProbs = 0;
                 let solvedProbs = 0;
                 for (const s of subs) {
-                  for (const p of Object.values(s.problems || {})) {
+                  for (const [pid] of Object.entries(s.problems || {})) {
                     totalProbs++;
-                    const sem = db.settings.statusSemantics[p.latestStatus || ''];
-                    if (sem === 'solved' || sem === 'solved_hint') solvedProbs++;
+                    if (statusOverview.byProblemId.get(pid)?.isSolved) solvedProbs++;
                   }
                 }
 
@@ -490,13 +503,15 @@ export function DsaPage({ onOpenLogSheet }: DsaPageProps) {
                               {subOpen && (
                                 <div className="bg-[var(--surface)] border-t border-[var(--border)] divide-y divide-[var(--border)]">
                                   {visibleProbs.map((p) => {
+                                    const entry = statusOverview.byProblemId.get(p.id);
                                     const st =
+                                      entry?.effectiveStatus ||
                                       p.latestStatus ||
                                       db.settings.statuses[0] ||
                                       'Not Touched';
                                     const sem = db.settings.statusSemantics[st];
                                     const statusColor =
-                                      sem === 'solved' || sem === 'solved_hint'
+                                      entry?.isSolved || sem === 'solved' || sem === 'solved_hint'
                                         ? 'text-[var(--status-green)]'
                                         : sem === 'attempted' || sem === 'revisit'
                                           ? 'text-[var(--status-red)]'
@@ -562,6 +577,11 @@ export function DsaPage({ onOpenLogSheet }: DsaPageProps) {
                                             <span className={`font-medium ${statusColor}`}>
                                               {st}
                                             </span>
+                                            {entry?.needsRevisit && (
+                                              <span className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-[var(--status-red-bg)] text-[var(--status-red)]">
+                                                Revisit
+                                              </span>
+                                            )}
                                             {p.link && (
                                               <a
                                                 href={p.link}

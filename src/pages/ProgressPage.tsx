@@ -5,6 +5,7 @@ import { useTracker } from '../data/repository';
 import { addDaysIST, toISTDateKey, todayIST } from '../engine/dates';
 import {
   computeHintFreeShare,
+  computeProblemStatusOverview,
   computeStudyStreak,
   summarizeProblemSessions,
 } from '../engine/dsa';
@@ -25,12 +26,12 @@ export function ProgressPage() {
   const [openWeek, setOpenWeek] = useState<number | null>(null);
 
   const summaries = useMemo(
-    () => summarizeProblemSessions(db.sessions, semantics),
-    [db.sessions, semantics]
+    () => summarizeProblemSessions(db.sessions, semantics, today),
+    [db.sessions, semantics, today]
   );
   const hintFree = useMemo(
-    () => computeHintFreeShare(db.sessions, semantics),
-    [db.sessions, semantics]
+    () => computeHintFreeShare(db.sessions, semantics, today),
+    [db.sessions, semantics, today]
   );
   const streak = useMemo(
     () => computeStudyStreak(db.sessions, today),
@@ -99,20 +100,17 @@ export function ProgressPage() {
     return out;
   }, [today, dayMinutes]);
 
-  const statusMix = useMemo(() => {
-    const counts: Record<string, number> = {};
-    let total = 0;
-    for (const t of Object.values(db.curriculum || {})) {
-      for (const s of Object.values(t.subtopics || {})) {
-        for (const p of Object.values(s.problems || {})) {
-          total++;
-          const st = p.latestStatus || db.settings.statuses[0] || 'Not Touched';
-          counts[st] = (counts[st] || 0) + 1;
-        }
-      }
-    }
-    return { counts, total };
-  }, [db.curriculum, db.settings.statuses]);
+  const statusMix = useMemo(
+    () =>
+      computeProblemStatusOverview(
+        db.curriculum,
+        db.sessions,
+        semantics,
+        db.settings.statuses,
+        today
+      ),
+    [db.curriculum, db.sessions, semantics, db.settings.statuses, today]
+  );
 
   const pastReviews = useMemo(
     () =>
@@ -282,13 +280,22 @@ export function ProgressPage() {
 
       {/* Curriculum Status Mix */}
       <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-2">
-        <h2 className="text-[15px] font-semibold">
-          Curriculum status mix ({statusMix.total} problems)
-        </h2>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-[15px] font-semibold">
+            Status mix ({statusMix.totalProblems} problems · {statusMix.solvedCount} solved)
+          </h2>
+          {statusMix.revisitCount > 0 && (
+            <span className="text-[12px] text-[var(--status-red)] tabular">
+              {statusMix.revisitCount} flagged Revisit
+            </span>
+          )}
+        </div>
         <div className="space-y-1.5 text-[13px]">
           {db.settings.statuses.map((st) => {
-            const c = statusMix.counts[st] || 0;
-            const pct = statusMix.total ? Math.round((c / statusMix.total) * 100) : 0;
+            const c = statusMix.statusCounts[st] || 0;
+            const pct = statusMix.totalProblems
+              ? Math.round((c / statusMix.totalProblems) * 100)
+              : 0;
             return (
               <div key={st} className="grid grid-cols-[130px_1fr_48px] items-center gap-3">
                 <span className="truncate">{st}</span>

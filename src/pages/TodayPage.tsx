@@ -31,6 +31,7 @@ import {
   type ScheduledTask,
 } from '../engine/scheduler';
 import {
+  computeProblemStatusOverview,
   computeStudyStreak,
   extractSlug,
   indexCurriculumBySlug,
@@ -125,6 +126,17 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
   const curriculumBySlug = useMemo(
     () => indexCurriculumBySlug(db.curriculum),
     [db.curriculum]
+  );
+  const statusOverview = useMemo(
+    () =>
+      computeProblemStatusOverview(
+        db.curriculum,
+        db.sessions,
+        semantics,
+        db.settings.statuses,
+        selectedDate
+      ),
+    [db.curriculum, db.sessions, semantics, db.settings.statuses, selectedDate]
   );
 
   const schedule = useMemo(() => {
@@ -846,7 +858,11 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
                         {task.problems.map((prob) => {
                           const slug = extractSlug(prob.slug || prob.url);
                           const indexed = curriculumBySlug.get(slug);
+                          const unified = indexed
+                            ? statusOverview.byProblemId.get(indexed.problemId)
+                            : undefined;
                           const status =
+                            unified?.effectiveStatus ||
                             indexed?.problem.latestStatus ||
                             db.settings.statuses[0] ||
                             'Not Touched';

@@ -241,7 +241,7 @@ export function findDuplicateProblems(
 
   const sessionCountByPid = new Map<string, number>();
   for (const s of Object.values(sessions || {})) {
-    if (s?.problemId) {
+    if (s && !s.deletedAt && s.problemId) {
       sessionCountByPid.set(
         s.problemId,
         (sessionCountByPid.get(s.problemId) ?? 0) + 1
@@ -343,21 +343,24 @@ export interface ProblemAttemptSummary {
   solveCount: number;
   hasHintFreeSolve: boolean;
   isResolve: boolean;
+  needsRevisit: boolean;
 }
 
 /**
- * Summarizes active (non-deleted) problem sessions using `statusSemantics`.
- * A re-solve is an attempt on a later IST day than the first solved day and
- * NEVER counts as a new problem.
+ * Summarizes active (non-deleted) problem sessions up to `upToDate` (optional YYYY-MM-DD IST).
+ * Once solved (`firstSolvedDate !== null`), a problem stays solved; `needsRevisit` is a separate flag.
+ * A re-solve is an attempt on a later IST day than the first solved day and never counts as new.
  */
 export function summarizeProblemSessions(
   sessions: Record<string, SessionRecord>,
-  semantics: Record<string, StatusSemantic>
+  semantics: Record<string, StatusSemantic>,
+  upToDate?: string
 ): Map<string, ProblemAttemptSummary> {
   const byProblem = new Map<string, SessionRecord[]>();
 
   for (const s of Object.values(sessions || {})) {
     if (!s || s.deletedAt || s.type !== 'problem' || !s.problemId) continue;
+    if (upToDate && toISTDateKey(Number(s.startedAt)) > upToDate) continue;
     const list = byProblem.get(s.problemId) ?? [];
     list.push(s);
     byProblem.set(s.problemId, list);
@@ -392,6 +395,7 @@ export function summarizeProblemSessions(
       solveCount: distinctSolveDays.size,
       hasHintFreeSolve,
       isResolve: distinctSolveDays.size > 1,
+      needsRevisit: getStatusSemantic(latestStatus, semantics) === 'revisit',
     });
   }
 
@@ -399,14 +403,15 @@ export function summarizeProblemSessions(
 }
 
 /**
- * Counts unique new problems solved (semantics: `solved` or `solved_hint`).
- * Re-solving a problem on a later day never raises this count.
+ * Counts unique new problems solved (semantics: `solved` or `solved_hint`) up to `upToDate`.
+ * Once solved, it stays solved; re-solving on a later day never raises this count.
  */
 export function countUniqueNewProblemsSolved(
   sessions: Record<string, SessionRecord>,
-  semantics: Record<string, StatusSemantic>
+  semantics: Record<string, StatusSemantic>,
+  upToDate?: string
 ): number {
-  const summaries = summarizeProblemSessions(sessions, semantics);
+  const summaries = summarizeProblemSessions(sessions, semantics, upToDate);
   let count = 0;
   for (const summary of summaries.values()) {
     if (summary.firstSolvedDate !== null) {
@@ -414,6 +419,95 @@ export function countUniqueNewProblemsSolved(
     }
   }
   return count;
+}
+
+export interface UnifiedProblemStatusEntry {
+  problemId: string;
+  isSolved: boolean;
+  needsRevisit: boolean;
+  effectiveStatus: string;
+}
+
+export interface UnifiedProblemStatusOverview {
+  totalProblems: number;
+  solvedCount: number;
+  hintFreeCount: number;
+  revisitCount: number;
+  statusCounts: Record<string, number>;
+  byProblemId: Map<string, UnifiedProblemStatusEntry>;
+}
+
+/**
+ * Single source of truth used by DSA, Today, Progress, and Status Mix.
+ * Includes problems with no curriculum entry and keeps solved problems solved even if marked Revisit.
+ */
+export function computeProblemStatusOverview(
+  curriculum: CurriculumTree,
+  sessions: Record<string, SessionRecord>,
+  semantics: Record<string, StatusSemantic>,
+  statuses: string[],
+  upToDate?: string
+): UnifiedProblemStatusOverview {
+  const summaries = summarizeProblemSessions(sessions, semantics, upToDate);
+  const defaultStatus = statuses[0] || 'Not Touched';
+  const solvedLabel =
+    statuses.find((st) => getStatusSemantic(st, semantics) === 'solved') || 'Solved';
+  const solvedHintLabel =
+    statuses.find((st) => getStatusSemantic(st, semantics) === 'solved_hint') || solvedLabel;
+
+  const statusCounts: Record<string, number> = {};
+  const byProblemId = new Map<string, UnifiedProblemStatusEntry>();
+  const seen = new Set<string>();
+
+  const record = (problemId: string, fallbackStatus?: string) => {
+    if (seen.has(problemId)) return;
+    seen.add(problemId);
+    const sum = summaries.get(problemId);
+    const isSolved = sum ? sum.firstSolvedDate !== null : false;
+    const needsRevisit = sum
+      ? sum.needsRevisit
+      : getStatusSemantic(fallbackStatus, semantics) === 'revisit';
+
+    const effectiveStatus = isSolved
+      ? sum!.hasHintFreeSolve
+        ? solvedLabel
+        : solvedHintLabel
+      : sum?.latestStatus || fallbackStatus || defaultStatus;
+
+    byProblemId.set(problemId, { problemId, isSolved, needsRevisit, effectiveStatus });
+    statusCounts[effectiveStatus] = (statusCounts[effectiveStatus] || 0) + 1;
+  };
+
+  for (const t of Object.values(curriculum || {})) {
+    for (const s of Object.values(t.subtopics || {})) {
+      for (const [pid, p] of Object.entries(s.problems || {})) {
+        record(pid, p.latestStatus);
+      }
+    }
+  }
+  for (const pid of summaries.keys()) {
+    record(pid);
+  }
+
+  let solvedCount = 0;
+  let hintFreeCount = 0;
+  let revisitCount = 0;
+  for (const entry of byProblemId.values()) {
+    if (entry.isSolved) solvedCount++;
+    if (entry.needsRevisit) revisitCount++;
+  }
+  for (const sum of summaries.values()) {
+    if (sum.firstSolvedDate !== null && sum.hasHintFreeSolve) hintFreeCount++;
+  }
+
+  return {
+    totalProblems: byProblemId.size,
+    solvedCount,
+    hintFreeCount,
+    revisitCount,
+    statusCounts,
+    byProblemId,
+  };
 }
 
 /**
@@ -450,9 +544,10 @@ export function countDsaActivityOnDate(
  */
 export function computeHintFreeShare(
   sessions: Record<string, SessionRecord>,
-  semantics: Record<string, StatusSemantic>
+  semantics: Record<string, StatusSemantic>,
+  upToDate?: string
 ): { solvedTotal: number; solvedWithoutHint: number; sharePct: number } {
-  const summaries = summarizeProblemSessions(sessions, semantics);
+  const summaries = summarizeProblemSessions(sessions, semantics, upToDate);
   let solvedTotal = 0;
   let solvedWithoutHint = 0;
 
