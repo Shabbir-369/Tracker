@@ -41,12 +41,13 @@ export interface WeeklySummary {
  */
 export function computeWeeklySummary(
   dateKey: string,
-  plan: PlanSeed,
+  plan: PlanSeed | null,
   sessions: Record<string, SessionRecord>,
   dailyLogs: Record<string, DailyLog>,
   logs: Partial<LogsCollection>,
   semantics: Record<string, StatusSemantic>
 ): WeeklySummary | null {
+  if (!plan || !Array.isArray(plan.weeks) || plan.weeks.length === 0) return null;
   const week = findWeekForDate(dateKey, plan.weeks) || plan.weeks[0];
   if (!week) return null;
 

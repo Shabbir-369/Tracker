@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTracker } from '../data/repository';
 import type { LogInput } from '../data/saveLog';
 import { parseISTDateToUtcMs, todayIST } from '../engine/dates';
@@ -75,6 +75,7 @@ export function LogSheet({ open, prefill, onClose }: LogSheetProps) {
   const [mockScore, setMockScore] = useState('75');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
 
   const allProblems = useMemo(() => {
     const out: {
@@ -118,6 +119,7 @@ export function LogSheet({ open, prefill, onClose }: LogSheetProps) {
     if (!open) return;
     setError('');
     setSaving(false);
+    savingRef.current = false;
     setKind(prefill?.kind || 'dsa');
     setDate(prefill?.date || todayIST());
     setSelectedProblemId(prefill?.problemId || '');
@@ -133,7 +135,8 @@ export function LogSheet({ open, prefill, onClose }: LogSheetProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (saving || savingRef.current) return;
+    savingRef.current = true;
     setError('');
 
     const mins = Math.max(1, Number(minutes) || 25);
@@ -292,6 +295,7 @@ export function LogSheet({ open, prefill, onClose }: LogSheetProps) {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save log.');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

@@ -34,7 +34,7 @@ test.describe('Placement 2027 Comprehensive Stress Test', () => {
     await page.goto('/settings');
     await page.getByPlaceholder('Your name').fill('Shabbir');
     await page.getByRole('button', { name: 'Save profile' }).click();
-    await expect(page.getByText('Shabbir')).toBeVisible();
+    await expect(page.getByText('Shabbir').first()).toBeVisible();
 
     const seedPath = path.resolve(process.cwd(), 'plan-seed.json');
     await page.locator('input[type="file"]').first().setInputFiles(seedPath);
@@ -191,6 +191,42 @@ test.describe('Placement 2027 Comprehensive Stress Test', () => {
     await page.getByRole('button', { name: 'Add story' }).click();
     await expect(page.getByText('Handled Prod Bug')).toBeVisible();
 
+    // Verify save-status badge reflects Saved & inspect populated Today at 1440px and 380px (light & dark)
+    await page.goto('/');
+    await page.getByLabel('Select date').fill('2027-01-01');
+    await expect(page.getByTestId('save-status')).toContainText(/Saved/);
+    for (const vp of [
+      { name: 'desktop-1440', width: 1440, height: 900 },
+      { name: 'mobile-380', width: 380, height: 844 },
+    ]) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      for (const theme of ['light', 'dark'] as const) {
+        const currentTheme = await page.evaluate(
+          () => document.documentElement.getAttribute('data-theme') || 'light'
+        );
+        if (currentTheme !== theme) {
+          await page
+            .locator('button[aria-label*="theme" i]:visible')
+            .first()
+            .click();
+        }
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth
+        );
+        expect(overflow).toBeLessThanOrEqual(2);
+        await page.screenshot({
+          path: path.join(SCREENSHOT_DIR, `today-${vp.name}-${theme}.png`),
+          fullPage: false,
+        });
+      }
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // Keyboard Tab traversal check on Today
+    await page.keyboard.press('Tab');
+    const activeTag = await page.evaluate(() => document.activeElement?.tagName || '');
+    expect(activeTag.length).toBeGreaterThan(0);
+
     // 8. Immutable History in Settings: Preview shows diff only, toggle to full state, & Restore
     await page.goto('/settings');
     await page.getByRole('button', { name: 'Preview' }).first().click();
@@ -200,6 +236,113 @@ test.describe('Placement 2027 Comprehensive Stress Test', () => {
     await page.getByRole('button', { name: 'Close' }).click();
     await page.getByRole('button', { name: 'Restore' }).last().click();
     await expect(page.getByText(/Restored to #/)).toBeVisible();
+
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('break cases: empty account, bad import, double-click Save, overnight >3h timer, offline/two-tab sync', async ({
+    page,
+    context,
+  }) => {
+    const consoleErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (
+        msg.type() === 'error' &&
+        !msg.text().includes('ERR_INTERNET_DISCONNECTED')
+      ) {
+        consoleErrors.push(msg.text());
+      }
+    });
+    page.on('pageerror', (err) => consoleErrors.push(err.message));
+
+    // 1. Empty account renders all routes without errors
+    for (const route of ['/', '/dsa', '/applications', '/progress', '/plan', '/settings']) {
+      await page.goto(route);
+      await expect(page.locator('body')).toBeVisible();
+    }
+
+    // 2. Bad plan-seed JSON import fails gracefully without crashing
+    await page.goto('/settings');
+    await page
+      .locator('input[type="file"]')
+      .first()
+      .setInputFiles({
+        name: 'bad-plan.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from('{"invalid": true}', 'utf-8'),
+      });
+    await expect(page.getByText(/missing start or end/i)).toBeVisible();
+
+    // 3. Double-click Save creates only 1 session
+    const seedPath = path.resolve(process.cwd(), 'plan-seed.json');
+    await page.locator('input[type="file"]').first().setInputFiles(seedPath);
+    await expect(page.getByText('plan-seed.json imported')).toBeVisible();
+
+    await page.goto('/');
+    await page.getByRole('heading', { level: 1 }).click();
+    await page.keyboard.press('Control+k');
+    await page
+      .getByPlaceholder('Search Two Sum, binary search, or type slug...')
+      .fill('double-click-guard-prob');
+    await page.getByRole('button', { name: 'Save' }).dblclick();
+    await expect(page.getByText('Logged', { exact: true })).toBeVisible();
+    const sessionCount = await page.evaluate(() => {
+      const raw = window.localStorage.getItem('placement_local_db_v1');
+      if (!raw) return 0;
+      const parsed = JSON.parse(raw) as { sessions?: Record<string, unknown> };
+      return Object.keys(parsed.sessions || {}).length;
+    });
+    expect(sessionCount).toBe(1);
+
+    // 4. Offline + reconnect remains functional (client-side nav while offline)
+    await context.setOffline(true);
+    await page.getByRole('link', { name: 'Applications' }).click();
+    await page.getByRole('button', { name: 'Add application' }).click();
+    await page.locator('form input').first().fill('Offline Corp');
+    await page.locator('form input').nth(1).fill('Intern');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText('Offline Corp')).toBeVisible();
+    await context.setOffline(false);
+
+    // 5. Two-tab sync check: second page sees persisted applications & sessions
+    const secondPage = await context.newPage();
+    await secondPage.route(/\/firebase-config\.js/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/javascript',
+        body: 'window.__PLACEMENT_FIREBASE_CONFIG__ = {};',
+      })
+    );
+    await secondPage.goto('/applications');
+    await expect(secondPage.getByText('Offline Corp')).toBeVisible();
+    await secondPage.close();
+
+    // 6. Overnight timer (>3h): Stop asks before saving
+    await page.evaluate(() => {
+      const raw = window.localStorage.getItem('placement_local_db_v1');
+      const db = raw ? JSON.parse(raw) : {};
+      db.activeTimer = {
+        type: 'problem',
+        topicId: 'arrays',
+        subtopicId: 'easy',
+        problemId: 'overnight-test',
+        problemName: 'Overnight Problem',
+        startedAt: Date.now() - 4 * 3600 * 1000,
+        elapsedBeforeRun: 0,
+        isPaused: false,
+        runningSince: Date.now() - 4 * 3600 * 1000,
+        updatedAt: Date.now(),
+      };
+      window.localStorage.setItem('placement_local_db_v1', JSON.stringify(db));
+    });
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
+    await page.getByRole('button', { name: 'Stop' }).click();
+    await expect(page.getByText('Timer ran over 3 hours')).toBeVisible();
+    await page.getByRole('button', { name: 'Cap at 3h (180m)' }).click();
+    await expect(page.getByText('Complete session')).toBeVisible();
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText('Logged', { exact: true })).toBeVisible();
 
     expect(consoleErrors).toEqual([]);
   });

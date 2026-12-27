@@ -14,9 +14,14 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
-import { onValue, ref, set, update, remove, get } from 'firebase/database';
+import { onValue, ref, set, update, get } from 'firebase/database';
 import type { PlanChange, PlanSeed } from '../types/plan';
-import type { LogsCollection, UserDatabase, UserSettings } from '../types/logs';
+import type {
+  CommitEntry,
+  LogsCollection,
+  UserDatabase,
+  UserSettings,
+} from '../types/logs';
 import type {
   ActiveTimer,
   CurriculumProblem,
@@ -85,6 +90,8 @@ function saveLocalDb(db: UserDatabase): void {
   }
 }
 
+export type SaveState = 'idle' | 'saving' | 'saved' | 'waiting' | 'failed';
+
 export interface TrackerContextValue {
   mode: 'firebase' | 'local';
   user: User | null;
@@ -92,6 +99,8 @@ export interface TrackerContextValue {
   connected: boolean;
   pendingQueueCount: number;
   migratedCount: number;
+  saveState: SaveState;
+  lastSaveError: string | null;
   db: UserDatabase;
   displayName: string;
   passingYear: number;
@@ -132,6 +141,8 @@ export interface TrackerContextValue {
   syncOfficialA2Z: () => Promise<{ totalProblems: number; totalTopics: number }>;
   rebuildAllStatuses: () => Promise<void>;
   applyCurriculumJson: (curr: CurriculumTree) => Promise<void>;
+  setHistoryJsonUnlock: (unlocked: boolean) => Promise<void>;
+  applyCommitsJson: (commits: Record<string, CommitEntry>) => Promise<void>;
   saveCurriculumNode: (
     kind: 'topic' | 'subtopic' | 'problem',
     ids: { tid?: string; sid?: string; pid?: string },
@@ -175,6 +186,14 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
   const [remoteLoaded, setRemoteLoaded] = useState<boolean>(!clients);
   const [pendingQueueCount, setPendingQueueCount] = useState<number>(0);
   const [migratedCount, setMigratedCount] = useState<number>(0);
+  const [saveState, setSaveState] = useState<SaveState>('idle');
+  const [lastSaveError, setLastSaveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    (
+      window as unknown as { __PLACEMENT_BACKUP_SNAPSHOT__?: UserDatabase }
+    ).__PLACEMENT_BACKUP_SNAPSHOT__ = db;
+  }, [db]);
 
   const flushQueue = useCallback(async () => {
     if (!clients || !user) return;
@@ -182,6 +201,9 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     setPendingQueueCount(queue.length);
     if (queue.length === 0) return;
 
+    setSaveState('saving');
+    setLastSaveError(null);
+    let fatalError: string | null = null;
     for (const item of queue) {
       try {
         const targetRef = ref(clients.db, `users/${user.uid}/${item.path}`);
@@ -196,12 +218,22 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         if (/invalid key|contains undefined|permission_denied/i.test(msg)) {
           // Drop permanently malformed queued patches (e.g. from older versions)
           removeOfflineMutation(user.uid, item.clientMutationId);
+          fatalError = msg;
           continue;
         }
         break;
       }
     }
-    setPendingQueueCount(loadOfflineQueue(user.uid).length);
+    const remaining = loadOfflineQueue(user.uid);
+    setPendingQueueCount(remaining.length);
+    if (remaining.length > 0) {
+      setSaveState('waiting');
+    } else if (fatalError) {
+      setSaveState('failed');
+      setLastSaveError(fatalError);
+    } else {
+      setSaveState('saved');
+    }
   }, [clients, user]);
 
   useEffect(() => {
@@ -327,11 +359,14 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
   }, [flushQueue]);
 
   const commitLocal = useCallback((updater: (prev: UserDatabase) => UserDatabase) => {
+    setSaveState('saving');
+    setLastSaveError(null);
     setDb((prev) => {
       const next = updater(prev);
       saveLocalDb(next);
       return next;
     });
+    setSaveState('saved');
   }, []);
 
   const applyPatches = useCallback(
@@ -348,13 +383,20 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
           createdAt: Date.now(),
         });
         setPendingQueueCount(q.length);
+        setSaveState('waiting');
+        setLastSaveError(null);
         return;
       }
+      setSaveState('saving');
+      setLastSaveError(null);
       try {
         await update(ref(clients.db, `users/${user.uid}`), cleanPatches);
+        setSaveState('saved');
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (/permission_denied|invalid key|contains undefined|invalid_argument/i.test(msg)) {
+          setSaveState('failed');
+          setLastSaveError(msg);
           throw err;
         }
         const q = enqueueOfflineMutation(user.uid, {
@@ -365,6 +407,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
           createdAt: Date.now(),
         });
         setPendingQueueCount(q.length);
+        setSaveState('waiting');
       }
     },
     [clients, user]
@@ -381,11 +424,17 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         forceSnapshot: opts.forceSnapshot,
       });
       if (mode === 'local') {
+        setSaveState('saving');
+        setLastSaveError(null);
         saveLocalDb(nextDb);
         setDb(nextDb);
+        setSaveState('saved');
       } else {
         if (!user) {
-          throw new Error('Sign in with Google first to save changes.');
+          const msg = 'Sign in with Google first to save changes.';
+          setSaveState('failed');
+          setLastSaveError(msg);
+          throw new Error(msg);
         }
         setDb(nextDb);
         try {
@@ -555,9 +604,9 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     if (mode === 'local') {
       commitLocal((prev) => ({ ...prev, activeTimer: null }));
     } else if (clients && user) {
-      await remove(ref(clients.db, `users/${user.uid}/activeTimer`));
+      await applyPatches({ activeTimer: null });
     }
-  }, [mode, commitLocal, clients, user]);
+  }, [mode, commitLocal, clients, user, applyPatches]);
 
   const discardTimer = clearActiveTimerAfterSave;
 
@@ -759,9 +808,59 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       await commitMutation('Apply Curriculum JSON editor', {
         curriculum: curr,
         'meta/curriculumInitialized': true,
+        'meta/historyUnlockUntil': null,
       });
     },
     [commitMutation]
+  );
+
+  const setHistoryJsonUnlock = useCallback(
+    async (unlocked: boolean) => {
+      const until = unlocked ? Date.now() + 300_000 : null;
+      if (mode === 'local') {
+        commitLocal((prev) => ({
+          ...prev,
+          meta: { ...prev.meta, historyUnlockUntil: until },
+        }));
+      } else {
+        await applyPatches({ 'meta/historyUnlockUntil': until });
+      }
+    },
+    [mode, commitLocal, applyPatches]
+  );
+
+  const applyCommitsJson = useCallback(
+    async (commits: Record<string, CommitEntry>) => {
+      if (!commits || typeof commits !== 'object' || Array.isArray(commits)) {
+        throw new Error('History commits JSON must be an object keyed by commit ID.');
+      }
+      if (mode === 'local') {
+        commitLocal((prev) => ({
+          ...prev,
+          commits,
+          meta: { ...prev.meta, historyUnlockUntil: null },
+        }));
+        return;
+      }
+      const patches: Record<string, unknown> = {
+        'meta/historyUnlockUntil': null,
+      };
+      for (const oldId of Object.keys(db.commits || {})) {
+        if (!(oldId in commits)) {
+          patches[`commits/${oldId}`] = null;
+        }
+      }
+      for (const [cid, entry] of Object.entries(commits)) {
+        patches[`commits/${cid}`] = entry;
+      }
+      setDb((prev) => ({
+        ...prev,
+        commits,
+        meta: { ...prev.meta, historyUnlockUntil: null },
+      }));
+      await applyPatches(patches);
+    },
+    [mode, db.commits, commitLocal, applyPatches]
   );
 
   const saveCurriculumNode = useCallback<TrackerContextValue['saveCurriculumNode']>(
@@ -1020,6 +1119,8 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     connected,
     pendingQueueCount,
     migratedCount,
+    saveState,
+    lastSaveError,
     db,
     displayName,
     passingYear,
@@ -1044,6 +1145,8 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     syncOfficialA2Z,
     rebuildAllStatuses,
     applyCurriculumJson,
+    setHistoryJsonUnlock,
+    applyCommitsJson,
     saveCurriculumNode,
     deleteCurriculumNode,
     renameStatus,

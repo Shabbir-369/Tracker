@@ -57,6 +57,8 @@ export function SettingsPage() {
     mergeDuplicateProblems,
     rebuildAllStatuses,
     applyCurriculumJson,
+    setHistoryJsonUnlock,
+    applyCommitsJson,
     renameStatus,
     addStatus,
     deleteStatus,
@@ -77,6 +79,7 @@ export function SettingsPage() {
   const [newStatus, setNewStatus] = useState('');
   const [newSemantic, setNewSemantic] = useState<StatusSemantic>('solved');
   const [jsonText, setJsonText] = useState('');
+  const [jsonTarget, setJsonTarget] = useState<'curriculum' | 'commits'>('curriculum');
   const [showJsonEditor, setShowJsonEditor] = useState(false);
   const [jsonUnlocked, setJsonUnlocked] = useState(false);
   const [unlockPhrase, setUnlockPhrase] = useState('');
@@ -154,24 +157,34 @@ export function SettingsPage() {
     showToast(`Merged ${count} duplicate problem group(s)`, { tone: 'success' });
   };
 
-  const handleUnlockJson = () => {
+  const handleUnlockJson = async () => {
     if (unlockPhrase.trim() !== 'UNLOCK') {
       showToast('Type UNLOCK to enable the JSON editor', { tone: 'error' });
       return;
     }
-    handleExportJson();
-    setJsonUnlocked(true);
-    setUnlockPhrase('');
-    showToast('Backup downloaded · JSON editor unlocked', { tone: 'success' });
+    try {
+      handleExportJson();
+      await setHistoryJsonUnlock(true);
+      setJsonUnlocked(true);
+      setUnlockPhrase('');
+      showToast('Backup downloaded · JSON editor unlocked', { tone: 'success' });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unlock failed', { tone: 'error' });
+    }
   };
 
   const handleApplyJson = async () => {
     try {
       const parsed = JSON.parse(jsonText);
-      await applyCurriculumJson(parsed);
+      if (jsonTarget === 'commits') {
+        await applyCommitsJson(parsed);
+        showToast('Commit history JSON updated and locked', { tone: 'success' });
+      } else {
+        await applyCurriculumJson(parsed);
+        showToast('Curriculum JSON updated and locked', { tone: 'success' });
+      }
       setShowJsonEditor(false);
       setJsonUnlocked(false);
-      showToast('Curriculum JSON updated and locked', { tone: 'success' });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Invalid JSON', { tone: 'error' });
     }
@@ -419,7 +432,12 @@ export function SettingsPage() {
           <Button
             size="sm"
             onClick={() => {
+              setJsonTarget('curriculum');
               setJsonText(JSON.stringify(db.curriculum || {}, null, 2));
+              if (showJsonEditor && jsonUnlocked) {
+                void setHistoryJsonUnlock(false);
+                setJsonUnlocked(false);
+              }
               setShowJsonEditor((v) => !v);
             }}
           >
@@ -454,12 +472,34 @@ export function SettingsPage() {
                     onChange={(e) => setUnlockPhrase(e.target.value)}
                   />
                 </div>
-                <Button size="sm" variant="primary" onClick={handleUnlockJson}>
+                <Button size="sm" variant="primary" onClick={() => void handleUnlockJson()}>
                   Unlock
                 </Button>
               </div>
             ) : (
               <>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant={jsonTarget === 'curriculum' ? 'primary' : 'secondary'}
+                    onClick={() => {
+                      setJsonTarget('curriculum');
+                      setJsonText(JSON.stringify(db.curriculum || {}, null, 2));
+                    }}
+                  >
+                    Curriculum
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={jsonTarget === 'commits' ? 'primary' : 'secondary'}
+                    onClick={() => {
+                      setJsonTarget('commits');
+                      setJsonText(JSON.stringify(db.commits || {}, null, 2));
+                    }}
+                  >
+                    History (commits)
+                  </Button>
+                </div>
                 <Textarea
                   rows={10}
                   className="font-mono"
@@ -474,6 +514,7 @@ export function SettingsPage() {
                     size="sm"
                     variant="ghost"
                     onClick={() => {
+                      void setHistoryJsonUnlock(false);
                       setShowJsonEditor(false);
                       setJsonUnlocked(false);
                     }}

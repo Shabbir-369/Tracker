@@ -39,9 +39,9 @@ Placement Journey Tracker turns a multi-month placement plan (`2027-01-01` to `2
 - **Single `LogSheet` (`Ctrl+K`):** Log DSA problems (with curriculum search), Development, Speaking recordings (with filler WPM), Core CS, Aptitude, SQL 50, Pull Requests, and Mocks.
 - **Native DSA workspace (`/dsa`):** Hierarchical curriculum tree (Topics → Sub-topics → Problems) with CRUD, Official Striver A2Z sync, session history with filters, edit revision history (`history/`), and Trash/Restore.
 - **Smart scheduling (`Asia/Kolkata`):** Handles normal, Moonstone fest, MST-1/2 exam, End-sem, and August re-solve modes, plus a 45-minute compact mode and non-piling backlog.
-- **Profile personalization:** Editable Name (falls back to Google account name) and Passing year (defaults to `2028`) used across the header, plan title, outreach templates, and exports.
+- **Profile personalization:** Editable Name and Passing year (defaults to `2028`) used across the header, plan title, outreach templates, and exports.
 - **Persistent live timer & Focus view:** Start a timer from the header, any Today task, or any DSA problem. Survives refresh and syncs across devices, with Pause/Resume, Focus view (problem link, elapsed vs estimate, live notes), Stop → `LogSheet`, and a >3 hour confirmation prompt.
-- **Immutable `commits/` history:** Every data change writes an atomic commit entry (`time`, `device`, `message`, `before`, `after`, periodic snapshots) under `commits/`, enforced append-only by `database.rules.json`. Includes a History timeline in Settings with preview, non-destructive restore, external edit detection, and a locked JSON editor (`UNLOCK`).
+- **Immutable `commits/` history & Error Recovery:** Every data change writes an atomic commit entry (`time`, `device`, `message`, `diffs`, periodic snapshots) under `commits/`, enforced by `database.rules.json` (history edits require typing `UNLOCK` + downloading a backup). Includes a live save-state badge (`Saving…`, `Saved`, `Waiting`, `Save failed`) and an `ErrorBoundary` recovery screen with one-click JSON backup.
 
 ## Screens
 
@@ -58,7 +58,7 @@ Placement Journey Tracker turns a multi-month placement plan (`2027-01-01` to `2
 
 - **Frontend:** React 18, TypeScript (strict), React Router v6, Tailwind CSS v4, Lucide icons
 - **Backend:** Firebase Authentication (Google) & Firebase Realtime Database (modular SDK)
-- **Testing:** Vitest (20/20 unit tests passing), Playwright + Chromium (E2E passing across Today, Timer, Focus, DSA, Plan, and History restore)
+- **Testing:** Vitest (32/32 unit & break tests passing), Playwright + Chromium (E2E & break suites passing), Firebase RTDB Emulator (8/8 security rules checks passing)
 - **Build & Hosting:** Vite, PWA manifest + service worker, Vercel
 
 ## Data layout
@@ -105,7 +105,9 @@ Open `http://localhost:5173`, go to **Settings** (profile icon), and import `pla
 
 ## Run, test & deploy
 
-- **Unit tests:** `npm test` (18/18 passing in Vitest)
+- **Unit tests:** `npm test` (32/32 passing in Vitest)
+- **End-to-end browser tests:** `npm run test:e2e` (2/2 Playwright suites in Chromium)
+- **Firebase rules emulator:** `npx firebase-tools emulators:exec --only database --project demo-tracker "node scripts/test-rules-emulator.mjs"` (8/8 checks passing)
 - **Production build:** `npm run build` (`tsc -b && vite build`)
 - **Deploy to Vercel:** `npx vercel --prod` (`vercel.json` handles SPA routing)
 

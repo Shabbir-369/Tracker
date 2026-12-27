@@ -646,7 +646,7 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
 
             return (
               <div key={task.id} className="px-4 py-3 space-y-2">
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3">
                   <button
                     type="button"
                     onClick={() => setExpandedTaskId(isExpanded ? null : task.id)}
@@ -657,26 +657,28 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
                     ) : (
                       <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
                     )}
-                    <span
-                      className={`text-[15px] font-medium leading-snug ${
-                        isDone || isSkipped ? 'line-through text-[var(--text-muted)]' : ''
-                      }`}
-                    >
-                      {task.title}
-                    </span>
-                    <span className="text-[13px] text-[var(--text-muted)] tabular shrink-0">
-                      {task.estimateMinutes}m
-                    </span>
-                    {task.isCustom && (
-                      <span className="text-[13px] text-[var(--text-muted)] shrink-0">
-                        · Personal
+                    <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+                      <span
+                        className={`text-[15px] font-medium leading-snug ${
+                          isDone || isSkipped ? 'line-through text-[var(--text-muted)]' : ''
+                        }`}
+                      >
+                        {task.title}
                       </span>
-                    )}
-                    {isSkipped && (
-                      <span className="text-[13px] text-[var(--text-muted)] truncate">
-                        ({entry?.reason})
+                      <span className="text-[13px] text-[var(--text-muted)] tabular shrink-0">
+                        {task.estimateMinutes}m
                       </span>
-                    )}
+                      {task.isCustom && (
+                        <span className="text-[13px] text-[var(--text-muted)] shrink-0">
+                          · Personal
+                        </span>
+                      )}
+                      {isSkipped && (
+                        <span className="text-[13px] text-[var(--text-muted)] truncate">
+                          ({entry?.reason})
+                        </span>
+                      )}
+                    </span>
                   </button>
 
                   <div className="flex items-center gap-1.5 shrink-0">

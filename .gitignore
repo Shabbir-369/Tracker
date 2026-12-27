@@ -11,4 +11,5 @@ playwright-report/
 *serviceAccount*.json
 *_PROMPT.md
 dsa-tracker/
+database-debug.log
 .DS_Store

@@ -227,6 +227,7 @@ export interface UserDatabase {
   meta: {
     curriculumInitialized?: boolean;
     lastCommitDigest?: string;
+    historyUnlockUntil?: number | null;
     curriculumSource?: {
       source: string;
       totalProblems: number;

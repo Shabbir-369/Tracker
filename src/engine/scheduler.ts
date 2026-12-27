@@ -211,12 +211,33 @@ export function isTaskCompleted(
 
 export function buildDaySchedule(
   dateKey: string,
-  plan: PlanSeed,
+  plan: PlanSeed | null,
   sessions: Record<string, SessionRecord>,
   dailyLogs: Record<string, DailyLog>,
   semantics: Record<string, StatusSemantic>,
   options: { includeBacklog?: boolean } = {}
 ): DaySchedule {
+  if (!plan) {
+    const customTodos = (dailyLogs[dateKey]?.customTodos || []).map((ct) => ({
+      id: ct.id,
+      area: (ct.area || 'setup') as TaskArea,
+      title: ct.title,
+      detail: ct.isCustom ? 'Personal todo' : 'Added from week',
+      estimateMinutes: ct.estimateMinutes,
+      priority: 10,
+      isCustom: ct.isCustom,
+    }));
+    return {
+      date: dateKey,
+      mode: 'pre_start',
+      activeEvent: null,
+      week: null,
+      countdownDays: 0,
+      tasks: customTodos,
+      backlog: [],
+      totalMinutes: customTodos.reduce((s, t) => s + t.estimateMinutes, 0),
+    };
+  }
   const planStart = plan.start || '2027-01-01';
   const planEnd = plan.end || '2027-08-31';
 

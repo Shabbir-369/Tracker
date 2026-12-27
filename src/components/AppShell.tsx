@@ -53,6 +53,8 @@ export function AppShell({ children, onOpenLogSheet, onOpenSearch }: AppShellPro
     authLoading,
     connected,
     pendingQueueCount,
+    saveState,
+    lastSaveError,
     db,
     displayName,
     passingYear,
@@ -217,6 +219,39 @@ export function AppShell({ children, onOpenLogSheet, onOpenSearch }: AppShellPro
             <kbd className="font-mono text-[13px]">/</kbd>
           </button>
 
+          <div
+            data-testid="save-status"
+            title={lastSaveError || undefined}
+            className="flex items-center justify-between px-3 py-1.5 text-[12px] rounded-[var(--radius)] bg-[var(--surface-subtle)] border border-[var(--border)]"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  saveState === 'failed'
+                    ? 'bg-[var(--status-red)]'
+                    : saveState === 'waiting' || saveState === 'saving' || pendingQueueCount > 0
+                      ? 'bg-[var(--status-amber)]'
+                      : 'bg-[var(--status-green)]'
+                }`}
+              />
+              <span className="truncate text-[var(--text-muted)]">
+                {saveState === 'saving'
+                  ? 'Saving…'
+                  : saveState === 'waiting' || pendingQueueCount > 0
+                    ? `Waiting (${pendingQueueCount} queued)`
+                    : saveState === 'failed'
+                      ? 'Save failed'
+                      : saveState === 'saved'
+                        ? 'Saved'
+                        : mode === 'local'
+                          ? 'Saved locally'
+                          : connected
+                            ? 'Synced'
+                            : 'Offline'}
+              </span>
+            </span>
+          </div>
+
           <NavLink
             to="/settings"
             className={({ isActive }) =>
@@ -259,7 +294,36 @@ export function AppShell({ children, onOpenLogSheet, onOpenSearch }: AppShellPro
       <div className="flex-1 min-w-0 flex flex-col pb-20 md:pb-8">
         {/* Mobile Top Bar */}
         <header className="md:hidden sticky top-0 z-30 flex items-center justify-between px-4 py-3 bg-[var(--surface)] border-b border-[var(--border)]">
-          <span className="text-[15px] font-semibold">Placement 2027</span>
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-[15px] font-semibold truncate">
+              {displayName || 'Placement 2027'}
+            </span>
+            <span
+              data-testid="save-status-mobile"
+              title={lastSaveError || undefined}
+              className={`text-[11px] px-1.5 py-0.5 rounded-[var(--radius)] border shrink-0 ${
+                saveState === 'failed'
+                  ? 'border-[var(--status-red)] text-[var(--status-red)]'
+                  : saveState === 'waiting' || saveState === 'saving' || pendingQueueCount > 0
+                    ? 'border-[var(--status-amber)] text-[var(--status-amber)]'
+                    : 'border-[var(--border)] text-[var(--text-muted)]'
+              }`}
+            >
+              {saveState === 'saving'
+                ? 'Saving…'
+                : saveState === 'waiting' || pendingQueueCount > 0
+                  ? `Waiting (${pendingQueueCount})`
+                  : saveState === 'failed'
+                    ? 'Failed'
+                    : saveState === 'saved'
+                      ? 'Saved'
+                      : mode === 'local'
+                        ? 'Local'
+                        : connected
+                          ? 'Synced'
+                          : 'Offline'}
+            </span>
+          </div>
           <div className="flex items-center gap-2">
             {!db.activeTimer && (
               <button
