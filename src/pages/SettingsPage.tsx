@@ -94,6 +94,15 @@ export function SettingsPage() {
   unlockedRef.current = jsonUnlocked;
 
   useEffect(() => {
+    setProfileName(db.settings.profile?.name || '');
+    setProfileYear(String(passingYear));
+    setDevPlaylist(db.settings.links.devPlaylist || '');
+    setDsaSheet(db.settings.links.dsaSheet || '');
+    setHintTarget(String(db.settings.thresholds.hintFreeTargetPct ?? 60));
+    setFollowUpDays(String(db.settings.thresholds.followUpDays ?? 5));
+  }, [db.settings, passingYear]);
+
+  useEffect(() => {
     if (!jsonUnlocked) return;
     const timer = window.setTimeout(() => {
       void setHistoryJsonUnlock(false);
@@ -802,6 +811,8 @@ export function SettingsPage() {
             <span className="text-[13px] text-[var(--text-muted)]">Hint-free target (%)</span>
             <Input
               type="number"
+              min={0}
+              max={100}
               value={hintTarget}
               onChange={(e) => setHintTarget(e.target.value)}
             />
@@ -810,6 +821,7 @@ export function SettingsPage() {
             <span className="text-[13px] text-[var(--text-muted)]">Follow-up alert (days)</span>
             <Input
               type="number"
+              min={0}
               value={followUpDays}
               onChange={(e) => setFollowUpDays(e.target.value)}
             />
@@ -833,20 +845,26 @@ export function SettingsPage() {
         </div>
         <Button
           size="sm"
-          onClick={() =>
+          onClick={() => {
+            const parsedHint = hintTarget.trim() === '' ? 60 : Number(hintTarget);
+            const parsedFollowUp = followUpDays.trim() === '' ? 5 : Number(followUpDays);
             void updateSettings({
               thresholds: {
                 ...db.settings.thresholds,
-                hintFreeTargetPct: Number(hintTarget) || 60,
-                followUpDays: Number(followUpDays) || 5,
+                hintFreeTargetPct: Number.isFinite(parsedHint)
+                  ? Math.max(0, Math.min(100, parsedHint))
+                  : 60,
+                followUpDays: Number.isFinite(parsedFollowUp)
+                  ? Math.max(0, parsedFollowUp)
+                  : 5,
               },
               links: {
                 ...db.settings.links,
                 devPlaylist: devPlaylist.trim(),
                 dsaSheet: dsaSheet.trim(),
               },
-            }).then(() => showToast('Preferences saved', { tone: 'success' }))
-          }
+            }).then(() => showToast('Preferences saved', { tone: 'success' }));
+          }}
         >
           Save preferences
         </Button>

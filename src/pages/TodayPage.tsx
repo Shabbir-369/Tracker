@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -98,6 +98,15 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
 
   // Sunday review state
   const [workedWell, setWorkedWell] = useState('');
+
+  // Available minutes draft (commits on blur/Enter, not per keystroke)
+  const dayBudgetFromDb =
+    db.daily[selectedDate]?.availableMinutes ??
+    (isWeekendIST(selectedDate) ? 360 : 220);
+  const [budgetText, setBudgetText] = useState(() => String(dayBudgetFromDb));
+  useEffect(() => {
+    setBudgetText(String(dayBudgetFromDb));
+  }, [dayBudgetFromDb, selectedDate]);
   const [slowedDown, setSlowedDown] = useState('');
   const [nextFocus, setNextFocus] = useState('');
 
@@ -567,14 +576,28 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
                 max={960}
                 step={15}
                 aria-label="Available minutes today"
-                value={availableMinutes}
-                onChange={(e) =>
-                  void saveLog({
-                    kind: 'set_day_budget',
-                    date: selectedDate,
-                    availableMinutes: Math.max(0, Number(e.target.value) || 0),
-                  })
-                }
+                value={budgetText}
+                onChange={(e) => setBudgetText(e.target.value)}
+                onBlur={() => {
+                  const parsed =
+                    budgetText.trim() === '' ? availableMinutes : Number(budgetText);
+                  const nextVal = Number.isFinite(parsed)
+                    ? Math.max(0, Math.min(960, Math.round(parsed)))
+                    : availableMinutes;
+                  setBudgetText(String(nextVal));
+                  if (nextVal !== availableMinutes) {
+                    void saveLog({
+                      kind: 'set_day_budget',
+                      date: selectedDate,
+                      availableMinutes: nextVal,
+                    });
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.currentTarget.blur();
+                  }
+                }}
                 className="w-14 bg-transparent border-b border-[var(--border)] text-right tabular focus:outline-none focus:border-[var(--accent)]"
               />
               m

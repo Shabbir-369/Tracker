@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import fs from 'node:fs';
 import path from 'node:path';
 
 test.describe('Phase B broken controls', () => {
@@ -113,5 +114,78 @@ test.describe('Phase B broken controls', () => {
     await page.getByRole('button', { name: 'Stop', exact: true }).click();
     await expect(page.getByText('Complete session')).toBeVisible();
     await expect(page.getByLabel('Date', { exact: true })).toHaveValue('2027-01-01');
+  });
+
+  test('B5: Settings syncs inputs after load, accepts 0, and Today available minutes does not save per keystroke', async ({
+    page,
+  }) => {
+    await page.goto('/settings');
+    await expect(page.getByLabel('Name')).toHaveValue('');
+
+    // Simulate async data load via Restore JSON updating profile & thresholds
+    const backupPayload = {
+      schemaVersion: 1,
+      settings: {
+        profile: { name: 'Shabbir Synced', passingYear: 2029 },
+        links: {
+          devPlaylist: 'https://example.com/dev',
+          dsaSheet: 'https://example.com/dsa',
+          githubUrl: '',
+          resumeUrl: '',
+        },
+        thresholds: {
+          hintFreeTargetPct: 0,
+          followUpDays: 0,
+          adherenceFloorPct: 80,
+        },
+      },
+      plan: { base: JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'plan-seed.json'), 'utf8')), changes: {} },
+    };
+
+    await page
+      .locator('label', { hasText: 'Restore JSON' })
+      .locator('input[type="file"]')
+      .setInputFiles({
+        name: 'sync.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify(backupPayload)),
+      });
+    await expect(page.getByText('Backup restored')).toBeVisible();
+
+    // Inputs must reflect loaded settings (including 0 thresholds)
+    await expect(page.getByLabel('Name')).toHaveValue('Shabbir Synced');
+    await expect(page.getByLabel('Passing year')).toHaveValue('2029');
+    await expect(page.getByLabel('Hint-free target (%)')).toHaveValue('0');
+    await expect(page.getByLabel('Follow-up alert (days)')).toHaveValue('0');
+
+    // Editing to 0 and clicking Save preferences must persist 0 (not fall back to 60/5)
+    await page.getByLabel('Hint-free target (%)').fill('0');
+    await page.getByLabel('Follow-up alert (days)').fill('0');
+    await page.getByRole('button', { name: 'Save preferences' }).click();
+    await expect(page.getByText('Preferences saved')).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByLabel('Hint-free target (%)')).toHaveValue('0');
+    await expect(page.getByLabel('Follow-up alert (days)')).toHaveValue('0');
+
+    // Today's Available minutes must not save on every keystroke
+    await page.getByRole('link', { name: 'Today' }).first().click();
+    await page.getByLabel('Select date').fill('2027-01-01');
+    const budgetInput = page.getByLabel('Available minutes today');
+    await budgetInput.fill('');
+    await budgetInput.pressSequentially('180');
+    const savedWhileTyping = await page.evaluate(() => {
+      const raw = window.localStorage.getItem('placement_local_db_v1');
+      return raw ? JSON.parse(raw).daily?.['2027-01-01']?.availableMinutes : undefined;
+    });
+    expect(savedWhileTyping).toBeUndefined();
+
+    await budgetInput.blur();
+    await expect(page.getByText(/exceeds your/i)).toBeVisible();
+    const savedAfterBlur = await page.evaluate(() => {
+      const raw = window.localStorage.getItem('placement_local_db_v1');
+      return raw ? JSON.parse(raw).daily?.['2027-01-01']?.availableMinutes : undefined;
+    });
+    expect(savedAfterBlur).toBe(180);
   });
 });
