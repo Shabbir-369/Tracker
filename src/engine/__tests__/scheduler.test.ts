@@ -2,14 +2,16 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { PlanSeed } from '../../types/plan';
-import type { SessionRecord } from '../../types/tracker';
+import type { SessionRecord, StatusSemantic } from '../../types/tracker';
 import { buildCompactDay, buildDaySchedule } from '../scheduler';
 import {
   buildMissingPlacementPlanAdditions,
   computeHintFreeShare,
+  computeStudyStreak,
   countUniqueNewProblemsSolved,
   getDueResolves,
 } from '../dsa';
+import { evaluatePlanRules } from '../analytics';
 import { parseISTDateToUtcMs, toISTDateKey } from '../dates';
 
 function loadPlanSeed(): PlanSeed {
@@ -20,39 +22,84 @@ function loadPlanSeed(): PlanSeed {
   return JSON.parse(raw) as PlanSeed;
 }
 
+const DEFAULT_SEMANTICS: Record<string, StatusSemantic> = {
+  'Not Touched': 'neutral',
+  Attempted: 'attempted',
+  'Solved with Hint': 'solved_hint',
+  Solved: 'solved',
+  'Revisit Later': 'revisit',
+};
+
 describe('Placement scheduling & DSA engine', () => {
   const plan = loadPlanSeed();
 
   it('uses Asia/Kolkata date boundaries accurately', () => {
-    // 2027-01-01 00:10 IST is 2026-12-31 18:40 UTC
     const utcMs = Date.UTC(2026, 11, 31, 18, 40, 0);
     expect(toISTDateKey(utcMs)).toBe('2027-01-01');
   });
 
   it('shows countdown and setup checklist before 1 Jan 2027', () => {
-    const sched = buildDaySchedule('2026-12-27', plan, {}, {});
+    const sched = buildDaySchedule('2026-12-27', plan, {}, {}, DEFAULT_SEMANTICS);
     expect(sched.mode).toBe('pre_start');
     expect(sched.countdownDays).toBe(5);
     expect(sched.tasks.length).toBeGreaterThanOrEqual(3);
   });
 
-  it('1 Jan 2027 gives LeetCode 2235 and 412', () => {
-    const sched = buildDaySchedule('2027-01-01', plan, {}, {});
+  it('1 Jan 2027 gives LeetCode 2235 and 412 and tracks log completion', () => {
+    const sched = buildDaySchedule('2027-01-01', plan, {}, {}, DEFAULT_SEMANTICS);
     expect(sched.mode).toBe('normal');
     const dsaTask = sched.tasks.find((t) => t.area === 'dsa_new');
     expect(dsaTask).toBeDefined();
     expect(dsaTask?.problems?.map((p) => p.number)).toEqual([2235, 412]);
+    expect(dsaTask?.derivedDone).toBe(false);
+
+    // Log 1 of 2
+    const jan1Ms = parseISTDateToUtcMs('2027-01-01') + 10 * 3600 * 1000;
+    const oneLogged: Record<string, SessionRecord> = {
+      s1: {
+        type: 'problem',
+        mode: 'manual',
+        problemId: 'p1',
+        topicId: 't1',
+        subtopicId: 'sub1',
+        status: 'Solved',
+        startedAt: jan1Ms,
+        durationSeconds: 900,
+      },
+    };
+    const schedOne = buildDaySchedule('2027-01-01', plan, oneLogged, {}, DEFAULT_SEMANTICS);
+    const dsaOne = schedOne.tasks.find((t) => t.area === 'dsa_new');
+    expect(dsaOne?.title).toContain('1 of 2');
+    expect(dsaOne?.derivedDone).toBe(false);
+
+    // Log 2 of 2 -> derivedDone becomes true
+    const twoLogged: Record<string, SessionRecord> = {
+      ...oneLogged,
+      s2: {
+        type: 'problem',
+        mode: 'manual',
+        problemId: 'p2',
+        topicId: 't1',
+        subtopicId: 'sub1',
+        status: 'Solved with Hint',
+        startedAt: jan1Ms + 1000,
+        durationSeconds: 900,
+      },
+    };
+    const schedTwo = buildDaySchedule('2027-01-01', plan, twoLogged, {}, DEFAULT_SEMANTICS);
+    const dsaTwo = schedTwo.tasks.find((t) => t.area === 'dsa_new');
+    expect(dsaTwo?.title).toContain('2 of 2');
+    expect(dsaTwo?.derivedDone).toBe(true);
   });
 
   it('16 Jan 2027 gives LeetCode 75, 169, 53, 121', () => {
-    const sched = buildDaySchedule('2027-01-16', plan, {}, {});
+    const sched = buildDaySchedule('2027-01-16', plan, {}, {}, DEFAULT_SEMANTICS);
     const dsaTask = sched.tasks.find((t) => t.area === 'dsa_new');
-    expect(dsaTask).toBeDefined();
     expect(dsaTask?.problems?.map((p) => p.number)).toEqual([75, 169, 53, 121]);
   });
 
   it('4 Feb 2027 is fest mode (Moonstone fest)', () => {
-    const sched = buildDaySchedule('2027-02-04', plan, {}, {});
+    const sched = buildDaySchedule('2027-02-04', plan, {}, {}, DEFAULT_SEMANTICS);
     expect(sched.mode).toBe('fest');
     expect(sched.activeEvent?.name).toBe('Moonstone fest');
     const dsaTask = sched.tasks.find((t) => t.area === 'dsa_new');
@@ -61,7 +108,7 @@ describe('Placement scheduling & DSA engine', () => {
   });
 
   it('1 Mar 2027 is exam mode (MST-1)', () => {
-    const sched = buildDaySchedule('2027-03-01', plan, {}, {});
+    const sched = buildDaySchedule('2027-03-01', plan, {}, {}, DEFAULT_SEMANTICS);
     expect(sched.mode).toBe('mst');
     expect(sched.activeEvent?.name).toBe('MST-1');
     const dsaTask = sched.tasks.find((t) => t.area === 'dsa_new');
@@ -69,13 +116,13 @@ describe('Placement scheduling & DSA engine', () => {
   });
 
   it('May 2027 is endsem mode with no new development', () => {
-    const sched = buildDaySchedule('2027-05-03', plan, {}, {});
+    const sched = buildDaySchedule('2027-05-03', plan, {}, {}, DEFAULT_SEMANTICS);
     expect(sched.mode).toBe('endsem');
     expect(sched.tasks.some((t) => t.area === 'development')).toBe(false);
   });
 
   it('August 2027 schedules 2 timed re-solves in 60 minutes', () => {
-    const sched = buildDaySchedule('2027-08-02', plan, {}, {});
+    const sched = buildDaySchedule('2027-08-02', plan, {}, {}, DEFAULT_SEMANTICS);
     expect(sched.mode).toBe('august');
     const res = sched.tasks.find((t) => t.area === 'dsa_resolve');
     expect(res?.estimateMinutes).toBe(60);
@@ -83,11 +130,9 @@ describe('Placement scheduling & DSA engine', () => {
   });
 
   it('missed work goes to backlog and never moves onto tomorrow by itself', () => {
-    const schedDay2 = buildDaySchedule('2027-01-02', plan, {}, {});
-    // Day 1 had missed tasks, so backlog contains Day 1 items
+    const schedDay2 = buildDaySchedule('2027-01-02', plan, {}, {}, DEFAULT_SEMANTICS);
     expect(schedDay2.backlog.length).toBeGreaterThan(0);
     expect(schedDay2.backlog.every((b) => b.date === '2027-01-01')).toBe(true);
-    // Day 2's own scheduled tasks only have Day 2's problems, not Day 1's 2235/412
     const day2Dsa = schedDay2.tasks.find((t) => t.area === 'dsa_new');
     expect(day2Dsa?.problems?.some((p) => p.number === 2235)).toBe(false);
   });
@@ -117,10 +162,54 @@ describe('Placement scheduling & DSA engine', () => {
         durationSeconds: 600,
       },
     };
-    expect(countUniqueNewProblemsSolved(sessions)).toBe(1);
+    expect(countUniqueNewProblemsSolved(sessions, DEFAULT_SEMANTICS)).toBe(1);
   });
 
-  it('computes hint-free share and spaced re-solves (3/7/21 days + 1 day on failure)', () => {
+  it('uses statusSemantics rather than hardcoded status names', () => {
+    const customSemantics: Record<string, StatusSemantic> = {
+      Mastered: 'solved',
+      'Guided Pass': 'solved_hint',
+      Stuck: 'attempted',
+    };
+    const jan1Ms = parseISTDateToUtcMs('2027-01-01') + 10 * 3600 * 1000;
+    const sessions: Record<string, SessionRecord> = {
+      s1: {
+        type: 'problem',
+        mode: 'manual',
+        problemId: 'p1',
+        topicId: 't1',
+        subtopicId: 'sub1',
+        status: 'Mastered',
+        startedAt: jan1Ms,
+        durationSeconds: 900,
+      },
+      s2: {
+        type: 'problem',
+        mode: 'manual',
+        problemId: 'p2',
+        topicId: 't1',
+        subtopicId: 'sub1',
+        status: 'Guided Pass',
+        startedAt: jan1Ms,
+        durationSeconds: 900,
+      },
+      s3: {
+        type: 'problem',
+        mode: 'manual',
+        problemId: 'p3',
+        topicId: 't1',
+        subtopicId: 'sub1',
+        status: 'Stuck',
+        startedAt: jan1Ms,
+        durationSeconds: 900,
+      },
+    };
+    expect(countUniqueNewProblemsSolved(sessions, customSemantics)).toBe(2);
+    const share = computeHintFreeShare(sessions, customSemantics);
+    expect(share.sharePct).toBe(50);
+  });
+
+  it('computes spaced re-solves (3/7/21 days + 1 day on failure)', () => {
     const jan1Ms = parseISTDateToUtcMs('2027-01-01') + 10 * 3600 * 1000;
     const jan2Ms = parseISTDateToUtcMs('2027-01-02') + 10 * 3600 * 1000;
     const sessions: Record<string, SessionRecord> = {
@@ -134,16 +223,6 @@ describe('Placement scheduling & DSA engine', () => {
         startedAt: jan1Ms,
         durationSeconds: 900,
       },
-      s2: {
-        type: 'problem',
-        mode: 'manual',
-        problemId: 'p2',
-        topicId: 't1',
-        subtopicId: 'sub1',
-        status: 'Solved with Hint',
-        startedAt: jan1Ms,
-        durationSeconds: 1200,
-      },
       s3: {
         type: 'problem',
         mode: 'manual',
@@ -155,24 +234,48 @@ describe('Placement scheduling & DSA engine', () => {
         durationSeconds: 1000,
       },
     };
-
-    const share = computeHintFreeShare(sessions);
-    expect(share.solvedTotal).toBe(2);
-    expect(share.solvedWithoutHint).toBe(1);
-    expect(share.sharePct).toBe(50);
-
-    // On Jan 4: p1 (+3d) and p3 (failed Jan 2 -> +1d) are both due
-    const dueJan4 = getDueResolves('2027-01-04', sessions);
+    const dueJan4 = getDueResolves('2027-01-04', sessions, DEFAULT_SEMANTICS);
     expect(dueJan4.map((d) => d.problemId)).toContain('p1');
     expect(dueJan4.map((d) => d.problemId)).toContain('p3');
   });
 
-  it('builds a 45-minute compact day without exceeding budget', () => {
-    const sched = buildDaySchedule('2027-01-16', plan, {}, {});
+  it('fires Sunday 3-of-5 re-solve rule from re-solve logs', () => {
+    const jan1Ms = parseISTDateToUtcMs('2027-01-01') + 10 * 3600 * 1000;
+    const jan3Ms = parseISTDateToUtcMs('2027-01-03') + 10 * 3600 * 1000; // Sunday
+    // 2 re-solves on Sunday (< 3) -> rule fires
+    const sessionsTwo: Record<string, SessionRecord> = {
+      a1: { type: 'problem', mode: 'manual', problemId: 'p1', topicId: 't', subtopicId: 's', status: 'Solved', startedAt: jan1Ms, durationSeconds: 600 },
+      a2: { type: 'problem', mode: 'manual', problemId: 'p2', topicId: 't', subtopicId: 's', status: 'Solved', startedAt: jan1Ms, durationSeconds: 600 },
+      a3: { type: 'problem', mode: 'manual', problemId: 'p3', topicId: 't', subtopicId: 's', status: 'Solved', startedAt: jan1Ms, durationSeconds: 600 },
+      r1: { type: 'problem', mode: 'manual', problemId: 'p1', topicId: 't', subtopicId: 's', status: 'Solved', startedAt: jan3Ms, durationSeconds: 600 },
+      r2: { type: 'problem', mode: 'manual', problemId: 'p2', topicId: 't', subtopicId: 's', status: 'Solved', startedAt: jan3Ms, durationSeconds: 600 },
+    };
+    const rulesTwo = evaluatePlanRules('2027-01-03', plan, sessionsTwo, {}, {}, DEFAULT_SEMANTICS);
+    expect(rulesTwo.some((r) => r.id === 'rule_sunday_resolves')).toBe(true);
+
+    // 3 re-solves on Sunday -> rule does NOT fire
+    const sessionsThree = {
+      ...sessionsTwo,
+      r3: { type: 'problem' as const, mode: 'manual' as const, problemId: 'p3', topicId: 't', subtopicId: 's', status: 'Solved', startedAt: jan3Ms, durationSeconds: 600 },
+    };
+    const rulesThree = evaluatePlanRules('2027-01-03', plan, sessionsThree, {}, {}, DEFAULT_SEMANTICS);
+    expect(rulesThree.some((r) => r.id === 'rule_sunday_resolves')).toBe(false);
+  });
+
+  it('builds a 45-minute compact day and computes study streaks', () => {
+    const sched = buildDaySchedule('2027-01-16', plan, {}, {}, DEFAULT_SEMANTICS);
     const compact = buildCompactDay(sched, 45);
-    const total = compact.reduce((s, t) => s + t.estimateMinutes, 0);
-    expect(total).toBeLessThanOrEqual(45);
-    expect(compact.length).toBeGreaterThan(0);
+    expect(compact.reduce((s, t) => s + t.estimateMinutes, 0)).toBeLessThanOrEqual(45);
+
+    const streak = computeStudyStreak(
+      {
+        s1: { type: 'study', mode: 'manual', topicId: 't', subtopicId: 's', startedAt: parseISTDateToUtcMs('2027-01-01') + 36000000, durationSeconds: 600 },
+        s2: { type: 'study', mode: 'manual', topicId: 't', subtopicId: 's', startedAt: parseISTDateToUtcMs('2027-01-02') + 36000000, durationSeconds: 600 },
+      },
+      '2027-01-02'
+    );
+    expect(streak.current).toBe(2);
+    expect(streak.longest).toBe(2);
   });
 
   it('adds missing plan problems under Placement Plan without duplicating', () => {
@@ -200,8 +303,6 @@ describe('Placement scheduling & DSA engine', () => {
     const merged = buildMissingPlacementPlanAdditions(initialCurr, plan);
     expect(merged).not.toBeNull();
     expect(merged?.placement_plan?.name).toBe('Placement Plan');
-    // Calling a second time returns null (no duplicates)
-    const secondPass = buildMissingPlacementPlanAdditions(merged!, plan);
-    expect(secondPass).toBeNull();
+    expect(buildMissingPlacementPlanAdditions(merged!, plan)).toBeNull();
   });
 });

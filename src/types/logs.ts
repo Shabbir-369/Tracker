@@ -1,5 +1,5 @@
 import type { PlanChange, PlanSeed } from './plan';
-import type { ActiveTimer, CurriculumTree, ProblemStatus, SessionRecord } from './tracker';
+import type { ActiveTimer, CurriculumTree, ProblemStatus, SessionRecord, SessionRevision, StatusSemantic } from './tracker';
 
 export type TaskStatus = 'pending' | 'done' | 'skipped' | 'rescheduled' | 'dropped';
 
@@ -19,6 +19,7 @@ export interface DailyLog {
   recording?: {
     done: boolean;
     wpm?: number;
+    fillerWpm?: number;
     oneFix?: string;
   };
   githubCommit?: boolean;
@@ -166,7 +167,7 @@ export interface LogsCollection {
 
 export interface UserSettings {
   statuses: ProblemStatus[];
-  statusSemantics: Record<string, string>;
+  statusSemantics: Record<string, StatusSemantic>;
   thresholds: {
     hintFreeTargetPct: number; // default 60
     followUpDays: number;      // default 5
@@ -184,6 +185,7 @@ export interface UserDatabase {
   schemaVersion: number;
   curriculum: CurriculumTree;
   sessions: Record<string, SessionRecord>;
+  history?: Record<string, Record<string, SessionRevision>>;
   activeTimer: ActiveTimer | null;
   settings: UserSettings;
   meta: {

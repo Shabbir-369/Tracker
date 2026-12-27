@@ -1,31 +1,30 @@
-import type { PlanSeed } from '../types/plan';
+import type { PlanChange, PlanSeed } from '../types/plan';
 import type { DailyLog, LogsCollection } from '../types/logs';
-import type { SessionRecord } from '../types/tracker';
-import { addDaysIST, daysBetweenIST, toISTDateKey } from './dates';
-import { countUniqueNewProblemsSolved, isCountedSolved } from './dsa';
-import { buildDaySchedule } from './scheduler';
+import type { SessionRecord, StatusSemantic } from '../types/tracker';
+import { addDaysIST, daysBetweenIST, isSundayIST, toISTDateKey } from './dates';
+import {
+  countDsaActivityOnDate,
+  countUniqueNewProblemsSolved,
+  isCountedSolved,
+} from './dsa';
+import { buildDaySchedule, findWeekForDate, isTaskCompleted } from './scheduler';
 
 export interface RunningStatus {
-  label: string; // e.g., "On time", "3 problems late", "2 days ahead"
+  label: string;
   state: 'on_time' | 'ahead' | 'late';
-  deltaProblems: number; // actual - expected
+  deltaProblems: number;
   expectedByToday: number;
   actualSolved: number;
   calculationNote: string;
 }
 
-/**
- * Computes expected unique new DSA problems by `dateKey` from the plan.
- */
 export function expectedNewProblemsByDate(dateKey: string, plan: PlanSeed): number {
   if (dateKey < (plan.start || '2027-01-01')) return 0;
 
   let total = 0;
-  // Jan & Feb daily
   for (const d of plan.dsaDaily || []) {
     if (d.date <= dateKey) total += d.problems.length;
   }
-  // Mar & Apr weekly
   for (const w of plan.dsaWeekly || []) {
     const end = addDaysIST(w.start, 6);
     if (dateKey >= end) {
@@ -35,7 +34,6 @@ export function expectedNewProblemsByDate(dateKey: string, plan: PlanSeed): numb
       total += Math.floor((daysDone * w.problems.length) / 7);
     }
   }
-  // May - Jul monthly
   for (const m of plan.dsaMonthly || []) {
     if (m.resolveOnly) continue;
     const monthStart = `${m.month}-01`;
@@ -56,10 +54,11 @@ export function expectedNewProblemsByDate(dateKey: string, plan: PlanSeed): numb
 export function computeRunningStatus(
   dateKey: string,
   plan: PlanSeed,
-  sessions: Record<string, SessionRecord>
+  sessions: Record<string, SessionRecord>,
+  semantics: Record<string, StatusSemantic>
 ): RunningStatus {
   const expected = expectedNewProblemsByDate(dateKey, plan);
-  const actual = countUniqueNewProblemsSolved(sessions);
+  const actual = countUniqueNewProblemsSolved(sessions, semantics);
   const delta = actual - expected;
 
   if (dateKey < (plan.start || '2027-01-01')) {
@@ -98,7 +97,7 @@ export function computeRunningStatus(
 
   const behind = Math.abs(delta);
   return {
-    label: `${behind} problem${behind === 1 ? '' : 's'} late`,
+    label: `${behind} problem${behind === 1 ? '' : 's'} behind`,
     state: 'late',
     deltaProblems: delta,
     expectedByToday: expected,
@@ -114,22 +113,19 @@ export interface ForecastResult {
   projectedDate: string | null;
 }
 
-/**
- * Forecasts when the user will hit the next monthly DSA milestone
- * based on their last 14 days of unique solves.
- */
 export function compute14DayForecast(
   dateKey: string,
   plan: PlanSeed,
-  sessions: Record<string, SessionRecord>
+  sessions: Record<string, SessionRecord>,
+  semantics: Record<string, StatusSemantic>
 ): ForecastResult {
-  const actual = countUniqueNewProblemsSolved(sessions);
+  const actual = countUniqueNewProblemsSolved(sessions, semantics);
   const windowStart = addDaysIST(dateKey, -13);
 
   const solvedInWindow = new Set<string>();
   for (const s of Object.values(sessions || {})) {
     if (!s || s.deletedAt || s.type !== 'problem' || !s.problemId) continue;
-    if (!isCountedSolved(s.status)) continue;
+    if (!isCountedSolved(s.status, semantics)) continue;
     const d = toISTDateKey(Number(s.startedAt));
     if (d >= windowStart && d <= dateKey) {
       solvedInWindow.add(s.problemId);
@@ -145,12 +141,11 @@ export function compute14DayForecast(
 
   if (!nextMonthly) {
     return {
-      label: 'All milestones reached',
       nextMilestoneLabel: 'Placement ready (450)',
       targetProblems: 450,
       pacePerDay,
       projectedDate: dateKey,
-    } as ForecastResult;
+    };
   }
 
   const targetProblems = parseInt(nextMonthly.DSA, 10);
@@ -209,12 +204,13 @@ export interface RuleSuggestion {
   title: string;
   explanation: string;
   actionLabel: string;
+  proposedChange?: Omit<PlanChange, 'id' | 'createdAt'>;
 }
 
 /**
  * Evaluates deterministic plan rules:
- * 1. Under 80% completion for two consecutive weeks -> suggest lower target or ask for blocker
- * 2. Fewer than 3 of 5 Sunday re-solves -> suggest pausing new problems for 2 days
+ * 1. Under 80% completion for two consecutive weeks -> suggest lowering next week's DSA target by 15%
+ * 2. Fewer than 3 of 5 re-solves logged on the latest Sunday -> suggest pausing new problems for 2 days
  * 3. 130+ applications and 0 replies by 15 Mar 2027, OR reply rate < 5% on >= 20 apps -> flag resume
  */
 export function evaluatePlanRules(
@@ -222,7 +218,8 @@ export function evaluatePlanRules(
   plan: PlanSeed,
   sessions: Record<string, SessionRecord>,
   dailyLogs: Record<string, DailyLog>,
-  logs: Partial<LogsCollection>
+  logs: Partial<LogsCollection>,
+  semantics: Record<string, StatusSemantic>
 ): RuleSuggestion[] {
   const suggestions: RuleSuggestion[] = [];
 
@@ -235,50 +232,86 @@ export function evaluatePlanRules(
       let done = 0;
       let cur = w.start;
       while (cur <= w.end) {
-        const sched = buildDaySchedule(cur, plan, sessions, dailyLogs, {
+        const sched = buildDaySchedule(cur, plan, sessions, dailyLogs, semantics, {
           includeBacklog: false,
         });
         total += sched.tasks.length;
         const log = dailyLogs[cur];
         for (const t of sched.tasks) {
-          if (log?.tasks?.[t.id]?.status === 'done') done++;
+          if (isTaskCompleted(t, log)) done++;
         }
         cur = addDaysIST(cur, 1);
       }
       return total === 0 ? 100 : (done / total) * 100;
     });
     if ((rates[0] ?? 100) < 80 && (rates[1] ?? 100) < 80) {
+      const nextWeek = findWeekForDate(dateKey, plan.weeks);
+      const nextIdx = nextWeek
+        ? plan.weeks.findIndex((w) => w.week === nextWeek.week)
+        : -1;
+      const currentTarget = nextWeek?.dsaSolvedTotal ?? 0;
+      const lowered = Math.max(0, Math.round(currentTarget * 0.9));
+
       suggestions.push({
         id: 'rule_adherence_80',
         severity: 'warning',
         title: 'Two weeks under 80% completion',
-        explanation: `Last two weeks finished at ${Math.round(rates[0]!)}% and ${Math.round(rates[1]!)}%. Consider lowering weekly targets or logging the blocker.`,
-        actionLabel: 'Adjust weekly target in Plan',
+        explanation: `Last two weeks finished at ${Math.round(rates[0]!)}% and ${Math.round(rates[1]!) }%. Lower upcoming weekly DSA target to ${lowered} and record the blocker.`,
+        actionLabel: 'Lower upcoming target',
+        proposedChange:
+          nextIdx >= 0 && currentTarget > 0
+            ? {
+                date: dateKey,
+                field: `weeks.${nextIdx}.dsaSolvedTotal`,
+                oldValue: currentTarget,
+                newValue: lowered,
+                reason: 'Auto-suggested: 2 consecutive weeks under 80% completion',
+              }
+            : undefined,
       });
     }
   }
 
-  // Rule 2: Fewer than 3 of 5 Sunday re-solves
-  const sundayLogs = Object.values(dailyLogs || {})
-    .filter((d) => d.date <= dateKey)
-    .sort((a, b) => b.date.localeCompare(a.date));
-  const latestSunday = sundayLogs.find((d) => {
-    const task = Object.entries(d.tasks || {}).find(([k]) => k.endsWith('_resolve'));
-    return task && (d.minutesByArea?.dsa_resolve ?? 0) >= 0;
-  });
-  if (latestSunday) {
-    const resolveEntries = Object.entries(latestSunday.tasks || {}).filter(([k]) =>
-      k.includes('resolve')
-    );
-    const doneResolves = resolveEntries.filter(([, v]) => v.status === 'done').length;
-    if (resolveEntries.length >= 5 && doneResolves < 3) {
-      suggestions.push({
-        id: 'rule_sunday_resolves',
-        severity: 'warning',
-        title: 'Pause new DSA problems for 2 days',
-        explanation: `Only ${doneResolves} of 5 Sunday re-solves were completed on ${latestSunday.date}. Consolidate memory before adding new problems.`,
-        actionLabel: 'Switch to 2-day re-solve focus',
-      });
+  // Rule 2: Fewer than 3 of 5 re-solves logged on the most recent Sunday (within last 7 days)
+  const planStart = plan.start || '2027-01-01';
+  if (dateKey >= planStart) {
+    let checkDate = dateKey;
+    for (let i = 0; i < 7; i++) {
+      if (checkDate >= planStart && isSundayIST(checkDate)) {
+        const { resolveCount } = countDsaActivityOnDate(checkDate, sessions, semantics);
+        // Fire if user was active on that Sunday (logged something or had daily entry) OR it's in the past
+        const hadActivityOrPast =
+          checkDate < dateKey ||
+          !!dailyLogs[checkDate] ||
+          Object.values(sessions || {}).some(
+            (s) => s && !s.deletedAt && toISTDateKey(Number(s.startedAt)) === checkDate
+          );
+        if (hadActivityOrPast && resolveCount < 3) {
+          const nextWeek = findWeekForDate(addDaysIST(checkDate, 1), plan.weeks);
+          const nextIdx = nextWeek
+            ? plan.weeks.findIndex((w) => w.week === nextWeek.week)
+            : -1;
+          suggestions.push({
+            id: 'rule_sunday_resolves',
+            severity: 'warning',
+            title: 'Pause new DSA problems for 2 days',
+            explanation: `Only ${resolveCount} of 5 Sunday re-solves logged on ${checkDate}. Consolidate spaced re-solves before adding new problems.`,
+            actionLabel: 'Pause new problems (2 days)',
+            proposedChange:
+              nextIdx >= 0 && nextWeek
+                ? {
+                    date: dateKey,
+                    field: `weeks.${nextIdx}.dsaTopic`,
+                    oldValue: nextWeek.dsaTopic,
+                    newValue: `${nextWeek.dsaTopic} (2-day re-solve pause)`,
+                    reason: `Fewer than 3 of 5 re-solves logged on ${checkDate}`,
+                  }
+                : undefined,
+          });
+        }
+        break;
+      }
+      checkDate = addDaysIST(checkDate, -1);
     }
   }
 
@@ -298,8 +331,8 @@ export function evaluatePlanRules(
       id: 'rule_flag_resume',
       severity: 'warning',
       title: 'Flag resume & outreach copy',
-      explanation: `${replies.length} replies from ${sent.length} sent applications (${replyRate.toFixed(1)}%). Review project bullets and cold email hook.`,
-      actionLabel: 'Open Interview bank',
+      explanation: `${replies.length} replies from ${sent.length} sent applications (${replyRate.toFixed(1)}%). Update project bullets and cold email hook.`,
+      actionLabel: 'Review resume defence',
     });
   }
 

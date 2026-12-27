@@ -1,10 +1,15 @@
-export type ProblemStatus =
-  | 'Not Touched'
-  | 'Attempted'
-  | 'Solved with Hint'
-  | 'Solved'
-  | 'Revisit Later'
-  | (string & {});
+export type StatusSemantic =
+  | 'neutral'
+  | 'attempted'
+  | 'solved_hint'
+  | 'solved'
+  | 'revisit';
+
+export type ProblemStatus = string;
+
+export interface SessionRevision extends SessionRecord {
+  revisedAt: number | object;
+}
 
 export interface CurriculumProblem {
   name: string;

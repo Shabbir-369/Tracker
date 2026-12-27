@@ -14,27 +14,31 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
-import { onValue, ref, set, update, remove } from 'firebase/database';
+import { onValue, ref, set, update, remove, get } from 'firebase/database';
 import type { PlanChange, PlanSeed } from '../types/plan';
+import type { LogsCollection, UserDatabase, UserSettings } from '../types/logs';
 import type {
-  DailyLog,
-  DailyTaskCompletion,
-  LogsCollection,
-  UserDatabase,
-  UserSettings,
-} from '../types/logs';
-import type { ActiveTimer, ProblemStatus, SessionRecord } from '../types/tracker';
+  ActiveTimer,
+  CurriculumProblem,
+  CurriculumTree,
+  SessionRecord,
+  SessionRevision,
+  StatusSemantic,
+} from '../types/tracker';
 import {
+  buildMergedCurriculumAndSessions,
   buildMissingPlacementPlanAdditions,
-  extractSlug,
-  indexCurriculumBySlug,
-  PLACEMENT_PLAN_SUBTOPIC_ID,
-  PLACEMENT_PLAN_TOPIC_ID,
+  findDuplicateProblems,
+  summarizeProblemSessions,
+  type DuplicateGroup,
 } from '../engine/dsa';
 import { applyPlanChanges } from '../engine/scheduler';
 import {
   createEmptyDatabase,
   CURRENT_SCHEMA_VERSION,
+  fetchAndBuildOfficialA2Z,
+  OFFICIAL_A2Z_SOURCE,
+  rebuildLatestStatusesInCurriculum,
   validateBackupJson,
   validatePlanSeed,
 } from './backup';
@@ -44,12 +48,10 @@ import {
   loadOfflineQueue,
   removeOfflineMutation,
 } from './offlineQueue';
+import { applySaveLog, applyUndoLog, makeId, type LogInput, type UndoToken } from './saveLog';
 
 const LOCAL_DB_KEY = 'placement_local_db_v1';
-
-function makeId(prefix = 'id'): string {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-}
+const LOCAL_MIGRATED_FLAG = 'placement_local_migrated_uid_v1';
 
 function loadLocalDb(): UserDatabase {
   try {
@@ -83,37 +85,57 @@ export interface TrackerContextValue {
   authLoading: boolean;
   connected: boolean;
   pendingQueueCount: number;
+  migratedCount: number;
   db: UserDatabase;
   effectivePlan: PlanSeed | null;
+  duplicateGroups: DuplicateGroup[];
   signInWithGoogle: () => Promise<void>;
   signOutUser: () => Promise<void>;
-  importPlanSeed: (jsonText: string) => Promise<void>;
-  restoreBackup: (jsonText: string) => Promise<void>;
-  updateDailyTask: (dateKey: string, completion: DailyTaskCompletion) => Promise<void>;
-  saveRecording: (
-    dateKey: string,
-    recording: { done: boolean; wpm?: number; oneFix?: string }
-  ) => Promise<void>;
-  toggleGithubCommit: (dateKey: string, done: boolean) => Promise<void>;
-  logProblemSession: (params: {
-    slug: string;
-    problemName: string;
-    url?: string;
-    status: ProblemStatus;
-    durationSeconds: number;
-    startedAt?: number;
-    notes?: string;
-    mistakeNote?: string;
-    mode?: 'live' | 'manual';
-  }) => Promise<void>;
-  startProblemTimer: (params: {
-    slug: string;
-    problemName: string;
-    url?: string;
+  saveLog: (input: LogInput) => Promise<UndoToken>;
+  undoLog: (undo: UndoToken) => Promise<void>;
+  startTimer: (params: {
+    type: 'problem' | 'study';
+    topicId: string;
+    subtopicId: string;
+    problemId?: string | null;
+    topicName?: string;
+    subtopicName?: string;
+    problemName?: string | null;
+    label?: string;
   }) => Promise<void>;
   toggleTimerPause: () => Promise<void>;
-  stopAndSaveTimer: (status: ProblemStatus, notes?: string, mistakeNote?: string) => Promise<void>;
   discardTimer: () => Promise<void>;
+  clearActiveTimerAfterSave: () => Promise<void>;
+  editSessionWithHistory: (
+    sessionId: string,
+    updates: Partial<SessionRecord>
+  ) => Promise<void>;
+  softDeleteSession: (sessionId: string) => Promise<void>;
+  restoreSession: (sessionId: string) => Promise<void>;
+  mergeDuplicateProblems: () => Promise<number>;
+  importPlanSeed: (jsonText: string) => Promise<void>;
+  restoreBackup: (jsonText: string) => Promise<void>;
+  syncOfficialA2Z: () => Promise<{ totalProblems: number; totalTopics: number }>;
+  rebuildAllStatuses: () => Promise<void>;
+  applyCurriculumJson: (curr: CurriculumTree) => Promise<void>;
+  saveCurriculumNode: (
+    kind: 'topic' | 'subtopic' | 'problem',
+    ids: { tid?: string; sid?: string; pid?: string },
+    payload: {
+      name: string;
+      difficulty?: string;
+      link?: string;
+      tags?: string[];
+      notes?: string;
+    }
+  ) => Promise<void>;
+  deleteCurriculumNode: (
+    kind: 'topic' | 'subtopic' | 'problem',
+    ids: { tid: string; sid?: string; pid?: string }
+  ) => Promise<void>;
+  renameStatus: (index: number, newName: string) => Promise<void>;
+  addStatus: (name: string, semantic: StatusSemantic) => Promise<void>;
+  deleteStatus: (index: number) => Promise<void>;
   addPlanChange: (change: Omit<PlanChange, 'id' | 'createdAt'>) => Promise<void>;
   upsertLog: <K extends keyof LogsCollection>(
     bucket: K,
@@ -137,8 +159,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     clients ? createEmptyDatabase() : loadLocalDb()
   );
   const [pendingQueueCount, setPendingQueueCount] = useState<number>(0);
-
-  const uid = user?.uid || 'local';
+  const [migratedCount, setMigratedCount] = useState<number>(0);
 
   const flushQueue = useCallback(async () => {
     if (!clients || !user) return;
@@ -156,14 +177,12 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         }
         removeOfflineMutation(user.uid, item.clientMutationId);
       } catch {
-        // stop flushing if still offline
         break;
       }
     }
     setPendingQueueCount(loadOfflineQueue(user.uid).length);
   }, [clients, user]);
 
-  // Firebase Auth & Realtime Database subscriptions
   useEffect(() => {
     if (!clients) {
       setAuthLoading(false);
@@ -183,6 +202,73 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       unsubConn();
     };
   }, [clients, flushQueue]);
+
+  // Migrate any local data (sessions, daily, plan, activeTimer) into Firebase without duplicates
+  useEffect(() => {
+    if (!clients || !user) return;
+    const migratedFor = window.localStorage.getItem(LOCAL_MIGRATED_FLAG);
+    if (migratedFor === user.uid) return;
+
+    const migrateLocalToFirebase = async () => {
+      const local = loadLocalDb();
+      const hasLocalSessions = Object.keys(local.sessions || {}).length > 0;
+      const hasLocalDaily = Object.keys(local.daily || {}).length > 0;
+      const hasLocalPlan = !!local.plan?.base;
+      const hasLocalTimer = !!local.activeTimer;
+
+      if (!hasLocalSessions && !hasLocalDaily && !hasLocalPlan && !hasLocalTimer) {
+        window.localStorage.setItem(LOCAL_MIGRATED_FLAG, user.uid);
+        return;
+      }
+
+      const snap = await get(ref(clients.db, `users/${user.uid}`));
+      const remote = (snap.val() as Partial<UserDatabase> | null) || {};
+      const patches: Record<string, unknown> = {};
+      let moved = 0;
+
+      // Merge sessions without duplicating clientMutationIds
+      const existingMutationIds = new Set(
+        Object.values(remote.sessions || {})
+          .map((s) => s?.clientMutationId)
+          .filter(Boolean)
+      );
+      for (const [sid, s] of Object.entries(local.sessions || {})) {
+        if (remote.sessions?.[sid]) continue;
+        if (s.clientMutationId && existingMutationIds.has(s.clientMutationId)) continue;
+        patches[`sessions/${sid}`] = s;
+        moved++;
+      }
+
+      if (hasLocalPlan && !remote.plan?.base) {
+        patches['plan/base'] = local.plan.base;
+        moved++;
+      }
+      for (const [cid, ch] of Object.entries(local.plan?.changes || {})) {
+        if (!remote.plan?.changes?.[cid]) {
+          patches[`plan/changes/${cid}`] = ch;
+          moved++;
+        }
+      }
+      for (const [dKey, dLog] of Object.entries(local.daily || {})) {
+        if (!remote.daily?.[dKey]) {
+          patches[`daily/${dKey}`] = dLog;
+          moved++;
+        }
+      }
+      if (hasLocalTimer && !remote.activeTimer) {
+        patches['activeTimer'] = local.activeTimer;
+        moved++;
+      }
+
+      if (Object.keys(patches).length > 0) {
+        await update(ref(clients.db, `users/${user.uid}`), patches);
+        setMigratedCount(moved);
+      }
+      window.localStorage.setItem(LOCAL_MIGRATED_FLAG, user.uid);
+    };
+
+    void migrateLocalToFirebase();
+  }, [clients, user]);
 
   useEffect(() => {
     if (!clients || !user) return;
@@ -212,7 +298,6 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('online', onOnline);
   }, [flushQueue]);
 
-  // Persist local mode changes
   const commitLocal = useCallback((updater: (prev: UserDatabase) => UserDatabase) => {
     setDb((prev) => {
       const next = updater(prev);
@@ -221,28 +306,18 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const writePath = useCallback(
-    async (
-      path: string,
-      payload: unknown,
-      op: 'set' | 'update' | 'push_idempotent' = 'set',
-      mutationId?: string
-    ) => {
-      if (!clients || !user) return;
+  const applyPatches = useCallback(
+    async (patches: Record<string, unknown>, mutationId?: string) => {
+      if (!clients || !user || Object.keys(patches).length === 0) return;
       const clientMutationId = mutationId || makeId('mut');
       try {
-        const targetRef = ref(clients.db, `users/${user.uid}/${path}`);
-        if (op === 'update') {
-          await update(targetRef, payload as Record<string, unknown>);
-        } else {
-          await set(targetRef, payload);
-        }
+        await update(ref(clients.db, `users/${user.uid}`), patches);
       } catch {
         const q = enqueueOfflineMutation(user.uid, {
           clientMutationId,
-          path,
-          op,
-          payload,
+          path: '',
+          op: 'update',
+          payload: patches,
           createdAt: Date.now(),
         });
         setPendingQueueCount(q.length);
@@ -273,10 +348,231 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     await signOut(clients.auth);
   }, [clients]);
 
+  const saveLog = useCallback(
+    async (input: LogInput): Promise<UndoToken> => {
+      const { nextDb, undo, patches } = applySaveLog(db, input);
+      if (mode === 'local') {
+        saveLocalDb(nextDb);
+        setDb(nextDb);
+      } else {
+        setDb(nextDb);
+        await applyPatches(patches, undo.sessionId || undo.logId);
+      }
+      return undo;
+    },
+    [db, mode, applyPatches]
+  );
+
+  const undoLog = useCallback(
+    async (undo: UndoToken) => {
+      const { nextDb, patches } = applyUndoLog(db, undo);
+      if (mode === 'local') {
+        saveLocalDb(nextDb);
+        setDb(nextDb);
+      } else {
+        setDb(nextDb);
+        await applyPatches(patches);
+      }
+    },
+    [db, mode, applyPatches]
+  );
+
+  const startTimer = useCallback<TrackerContextValue['startTimer']>(
+    async (params) => {
+      if (db.activeTimer) {
+        throw new Error('A live timer is already running.');
+      }
+      const now = Date.now();
+      const timer: ActiveTimer = {
+        sessionDraftId: makeId('draft'),
+        type: params.type,
+        topicId: params.topicId,
+        subtopicId: params.subtopicId,
+        problemId: params.problemId ?? null,
+        topicName: params.topicName || '',
+        subtopicName: params.subtopicName || '',
+        problemName: params.problemName ?? null,
+        label: params.label || '',
+        status: null,
+        notes: '',
+        startedAt: now,
+        elapsedBeforeRun: 0,
+        runningSince: now,
+        isPaused: false,
+        updatedAt: now,
+      };
+      if (mode === 'local') {
+        commitLocal((prev) => ({ ...prev, activeTimer: timer }));
+      } else {
+        await applyPatches({ activeTimer: timer });
+      }
+    },
+    [db.activeTimer, mode, commitLocal, applyPatches]
+  );
+
+  const toggleTimerPause = useCallback(async () => {
+    const t = db.activeTimer;
+    if (!t) return;
+    const now = Date.now();
+    const next: ActiveTimer = t.isPaused
+      ? { ...t, isPaused: false, runningSince: now, updatedAt: now }
+      : {
+          ...t,
+          elapsedBeforeRun:
+            t.elapsedBeforeRun +
+            (t.runningSince ? Math.floor((now - t.runningSince) / 1000) : 0),
+          isPaused: true,
+          runningSince: null,
+          updatedAt: now,
+        };
+    if (mode === 'local') {
+      commitLocal((prev) => ({ ...prev, activeTimer: next }));
+    } else {
+      await applyPatches({ activeTimer: next });
+    }
+  }, [db.activeTimer, mode, commitLocal, applyPatches]);
+
+  const clearActiveTimerAfterSave = useCallback(async () => {
+    if (mode === 'local') {
+      commitLocal((prev) => ({ ...prev, activeTimer: null }));
+    } else if (clients && user) {
+      await remove(ref(clients.db, `users/${user.uid}/activeTimer`));
+    }
+  }, [mode, commitLocal, clients, user]);
+
+  const discardTimer = clearActiveTimerAfterSave;
+
+  const editSessionWithHistory = useCallback(
+    async (sessionId: string, updates: Partial<SessionRecord>) => {
+      const existing = db.sessions[sessionId];
+      if (!existing) return;
+      const now = Date.now();
+      const revId = makeId('rev');
+      const revision: SessionRevision = { ...existing, revisedAt: now };
+      const updated: SessionRecord = { ...existing, ...updates, updatedAt: now };
+
+      const nextSessions = { ...db.sessions, [sessionId]: updated };
+      const nextCurr = rebuildLatestStatusesInCurriculum(
+        db.curriculum,
+        nextSessions,
+        db.settings.statusSemantics,
+        db.settings.statuses[0] || 'Not Touched'
+      );
+
+      if (mode === 'local') {
+        commitLocal((prev) => ({
+          ...prev,
+          sessions: nextSessions,
+          curriculum: nextCurr,
+          history: {
+            ...(prev.history || {}),
+            [sessionId]: {
+              ...(prev.history?.[sessionId] || {}),
+              [revId]: revision,
+            },
+          },
+        }));
+      } else {
+        const patches: Record<string, unknown> = {
+          [`sessions/${sessionId}`]: updated,
+          [`history/${sessionId}/${revId}`]: revision,
+          curriculum: nextCurr,
+        };
+        await applyPatches(patches);
+      }
+    },
+    [db.sessions, db.curriculum, db.settings, mode, commitLocal, applyPatches]
+  );
+
+  const softDeleteSession = useCallback(
+    async (sessionId: string) => {
+      const existing = db.sessions[sessionId];
+      if (!existing || existing.deletedAt) return;
+      const now = Date.now();
+      const nextSessions = {
+        ...db.sessions,
+        [sessionId]: { ...existing, deletedAt: now },
+      };
+      const nextCurr = rebuildLatestStatusesInCurriculum(
+        db.curriculum,
+        nextSessions,
+        db.settings.statusSemantics,
+        db.settings.statuses[0] || 'Not Touched'
+      );
+      if (mode === 'local') {
+        commitLocal((prev) => ({
+          ...prev,
+          sessions: nextSessions,
+          curriculum: nextCurr,
+        }));
+      } else {
+        await applyPatches({
+          [`sessions/${sessionId}/deletedAt`]: now,
+          curriculum: nextCurr,
+        });
+      }
+    },
+    [db.sessions, db.curriculum, db.settings, mode, commitLocal, applyPatches]
+  );
+
+  const restoreSession = useCallback(
+    async (sessionId: string) => {
+      const existing = db.sessions[sessionId];
+      if (!existing || !existing.deletedAt) return;
+      const restored = { ...existing, deletedAt: null };
+      const nextSessions = { ...db.sessions, [sessionId]: restored };
+      const nextCurr = rebuildLatestStatusesInCurriculum(
+        db.curriculum,
+        nextSessions,
+        db.settings.statusSemantics,
+        db.settings.statuses[0] || 'Not Touched'
+      );
+      if (mode === 'local') {
+        commitLocal((prev) => ({
+          ...prev,
+          sessions: nextSessions,
+          curriculum: nextCurr,
+        }));
+      } else {
+        await applyPatches({
+          [`sessions/${sessionId}/deletedAt`]: null,
+          curriculum: nextCurr,
+        });
+      }
+    },
+    [db.sessions, db.curriculum, db.settings, mode, commitLocal, applyPatches]
+  );
+
+  const duplicateGroups = useMemo(
+    () => findDuplicateProblems(db.curriculum, db.sessions),
+    [db.curriculum, db.sessions]
+  );
+
+  const mergeDuplicateProblems = useCallback(async () => {
+    if (duplicateGroups.length === 0) return 0;
+    const { curriculum, sessions } = buildMergedCurriculumAndSessions(
+      db.curriculum,
+      db.sessions,
+      duplicateGroups,
+      db.settings.statusSemantics,
+      db.settings.statuses[0] || 'Not Touched'
+    );
+    if (mode === 'local') {
+      commitLocal((prev) => ({ ...prev, curriculum, sessions }));
+    } else {
+      await applyPatches({ curriculum, sessions });
+    }
+    return duplicateGroups.length;
+  }, [duplicateGroups, db.curriculum, db.sessions, db.settings, mode, commitLocal, applyPatches]);
+
   const importPlanSeed = useCallback(
     async (jsonText: string) => {
       const parsed = validatePlanSeed(JSON.parse(jsonText));
-      const updatedCurriculum = buildMissingPlacementPlanAdditions(db.curriculum, parsed);
+      const updatedCurriculum = buildMissingPlacementPlanAdditions(
+        db.curriculum,
+        parsed,
+        db.settings.statuses[0] || 'Not Touched'
+      );
 
       if (mode === 'local') {
         commitLocal((prev) => ({
@@ -286,14 +582,15 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
           curriculum: updatedCurriculum || prev.curriculum,
         }));
       } else {
-        await writePath('schemaVersion', CURRENT_SCHEMA_VERSION);
-        await writePath('plan/base', parsed);
-        if (updatedCurriculum) {
-          await writePath('curriculum', updatedCurriculum);
-        }
+        const patches: Record<string, unknown> = {
+          schemaVersion: CURRENT_SCHEMA_VERSION,
+          'plan/base': parsed,
+        };
+        if (updatedCurriculum) patches['curriculum'] = updatedCurriculum;
+        await applyPatches(patches);
       }
     },
-    [mode, db.curriculum, commitLocal, writePath]
+    [mode, db.curriculum, db.settings.statuses, commitLocal, applyPatches]
   );
 
   const restoreBackup = useCallback(
@@ -318,343 +615,258 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     [mode, clients, user]
   );
 
-  const updateDailyTask = useCallback(
-    async (dateKey: string, completion: DailyTaskCompletion) => {
+  const syncOfficialA2Z = useCallback(async () => {
+    const res = await fetchAndBuildOfficialA2Z(
+      db.curriculum,
+      db.settings.statuses[0] || 'Not Touched'
+    );
+    const meta = {
+      curriculumInitialized: true,
+      curriculumSource: {
+        source: OFFICIAL_A2Z_SOURCE,
+        totalProblems: res.totalProblems,
+        totalTopics: res.totalTopics,
+        syncedAt: Date.now(),
+      },
+    };
+    if (mode === 'local') {
+      commitLocal((prev) => ({
+        ...prev,
+        curriculum: res.curriculum,
+        meta: { ...prev.meta, ...meta },
+      }));
+    } else {
+      await applyPatches({
+        curriculum: res.curriculum,
+        'meta/curriculumInitialized': true,
+        'meta/curriculumSource': meta.curriculumSource,
+      });
+    }
+    return { totalProblems: res.totalProblems, totalTopics: res.totalTopics };
+  }, [db.curriculum, db.settings.statuses, mode, commitLocal, applyPatches]);
+
+  const rebuildAllStatuses = useCallback(async () => {
+    const nextCurr = rebuildLatestStatusesInCurriculum(
+      db.curriculum,
+      db.sessions,
+      db.settings.statusSemantics,
+      db.settings.statuses[0] || 'Not Touched'
+    );
+    if (mode === 'local') {
+      commitLocal((prev) => ({ ...prev, curriculum: nextCurr }));
+    } else {
+      await applyPatches({ curriculum: nextCurr });
+    }
+  }, [db.curriculum, db.sessions, db.settings, mode, commitLocal, applyPatches]);
+
+  const applyCurriculumJson = useCallback(
+    async (curr: CurriculumTree) => {
       if (mode === 'local') {
-        commitLocal((prev) => {
-          const cur: DailyLog = prev.daily[dateKey] || {
-            date: dateKey,
-            tasks: {},
-            minutesByArea: {},
-          };
-          return {
-            ...prev,
-            daily: {
-              ...prev.daily,
-              [dateKey]: {
-                ...cur,
-                tasks: { ...cur.tasks, [completion.taskId]: completion },
-              },
-            },
-          };
-        });
+        commitLocal((prev) => ({ ...prev, curriculum: curr }));
       } else {
-        await writePath(`daily/${dateKey}/date`, dateKey);
-        await writePath(`daily/${dateKey}/tasks/${completion.taskId}`, completion);
+        await applyPatches({ curriculum: curr, 'meta/curriculumInitialized': true });
       }
     },
-    [mode, commitLocal, writePath]
+    [mode, commitLocal, applyPatches]
   );
 
-  const saveRecording = useCallback(
-    async (
-      dateKey: string,
-      recording: { done: boolean; wpm?: number; oneFix?: string }
-    ) => {
-      if (mode === 'local') {
-        commitLocal((prev) => {
-          const cur: DailyLog = prev.daily[dateKey] || {
-            date: dateKey,
-            tasks: {},
-            minutesByArea: {},
-          };
-          return {
-            ...prev,
-            daily: {
-              ...prev.daily,
-              [dateKey]: { ...cur, recording },
-            },
-          };
-        });
-      } else {
-        await writePath(`daily/${dateKey}/date`, dateKey);
-        await writePath(`daily/${dateKey}/recording`, recording);
-      }
-    },
-    [mode, commitLocal, writePath]
-  );
-
-  const toggleGithubCommit = useCallback(
-    async (dateKey: string, done: boolean) => {
-      if (mode === 'local') {
-        commitLocal((prev) => {
-          const cur: DailyLog = prev.daily[dateKey] || {
-            date: dateKey,
-            tasks: {},
-            minutesByArea: {},
-          };
-          return {
-            ...prev,
-            daily: {
-              ...prev.daily,
-              [dateKey]: { ...cur, githubCommit: done },
-            },
-          };
-        });
-      } else {
-        await writePath(`daily/${dateKey}/date`, dateKey);
-        await writePath(`daily/${dateKey}/githubCommit`, done);
-      }
-    },
-    [mode, commitLocal, writePath]
-  );
-
-  const ensureProblemInCurriculum = useCallback(
-    async (slug: string, problemName: string, url?: string) => {
-      const normalized = extractSlug(slug || url || problemName);
-      const index = indexCurriculumBySlug(db.curriculum);
-      const found = index.get(normalized);
-      if (found) return found;
-
-      const pid = `pp_${normalized.replace(/[^a-z0-9_-]/g, '_')}`;
+  const saveCurriculumNode = useCallback<TrackerContextValue['saveCurriculumNode']>(
+    async (kind, ids, payload) => {
       const now = Date.now();
-      const newProblem = {
-        name: problemName,
-        difficulty: 'Medium',
-        link: url || `https://leetcode.com/problems/${normalized}/`,
-        tags: ['placement-plan'],
-        notes: '',
-        order: Object.keys(
-          db.curriculum[PLACEMENT_PLAN_TOPIC_ID]?.subtopics?.[PLACEMENT_PLAN_SUBTOPIC_ID]
-            ?.problems || {}
-        ).length + 1,
-        source: 'placement-plan',
-        latestStatus: 'Not Touched',
-        createdAt: now,
-        updatedAt: now,
-      };
+      const nextCurr: CurriculumTree = JSON.parse(JSON.stringify(db.curriculum)) as CurriculumTree;
+      if (kind === 'topic') {
+        const tid = ids.tid || makeId('t');
+        const ex = nextCurr[tid];
+        nextCurr[tid] = {
+          name: payload.name.trim(),
+          order: ex?.order ?? Object.keys(nextCurr).length + 1,
+          source: ex?.source,
+          subtopics: ex?.subtopics || {},
+          createdAt: ex?.createdAt || now,
+          updatedAt: now,
+        };
+      } else if (kind === 'subtopic' && ids.tid) {
+        const t = nextCurr[ids.tid];
+        if (!t) return;
+        t.subtopics = t.subtopics || {};
+        const sid = ids.sid || makeId('s');
+        const ex = t.subtopics[sid];
+        t.subtopics[sid] = {
+          name: payload.name.trim(),
+          order: ex?.order ?? Object.keys(t.subtopics).length + 1,
+          source: ex?.source,
+          problems: ex?.problems || {},
+          createdAt: ex?.createdAt || now,
+          updatedAt: now,
+        };
+      } else if (kind === 'problem' && ids.tid && ids.sid) {
+        const s = nextCurr[ids.tid]?.subtopics?.[ids.sid];
+        if (!s) return;
+        s.problems = s.problems || {};
+        const pid = ids.pid || makeId('p');
+        const ex = s.problems[pid];
+        const prob: CurriculumProblem = {
+          name: payload.name.trim(),
+          difficulty: payload.difficulty || ex?.difficulty || 'Medium',
+          link: payload.link ?? ex?.link ?? '',
+          youtubeUrl: ex?.youtubeUrl,
+          tags: payload.tags ?? ex?.tags ?? [],
+          notes: payload.notes ?? ex?.notes ?? '',
+          order: ex?.order ?? Object.keys(s.problems).length + 1,
+          source: ex?.source,
+          sourceId: ex?.sourceId,
+          latestStatus:
+            ex?.latestStatus || db.settings.statuses[0] || 'Not Touched',
+          createdAt: ex?.createdAt || now,
+          updatedAt: now,
+        };
+        s.problems[pid] = prob;
+      }
 
       if (mode === 'local') {
-        commitLocal((prev) => {
-          const topic = prev.curriculum[PLACEMENT_PLAN_TOPIC_ID] || {
-            name: 'Placement Plan',
-            order: Object.keys(prev.curriculum).length + 1,
-            source: 'placement-plan',
-            subtopics: {},
-          };
-          const sub = topic.subtopics?.[PLACEMENT_PLAN_SUBTOPIC_ID] || {
-            name: 'Plan Additions',
-            order: 1,
-            source: 'placement-plan',
-            problems: {},
-          };
-          return {
-            ...prev,
-            curriculum: {
-              ...prev.curriculum,
-              [PLACEMENT_PLAN_TOPIC_ID]: {
-                ...topic,
-                subtopics: {
-                  ...topic.subtopics,
-                  [PLACEMENT_PLAN_SUBTOPIC_ID]: {
-                    ...sub,
-                    problems: {
-                      ...(sub.problems || {}),
-                      [pid]: newProblem,
-                    },
-                  },
-                },
-              },
-            },
-          };
-        });
+        commitLocal((prev) => ({ ...prev, curriculum: nextCurr }));
       } else {
-        if (!db.curriculum[PLACEMENT_PLAN_TOPIC_ID]) {
-          await writePath(`curriculum/${PLACEMENT_PLAN_TOPIC_ID}`, {
-            name: 'Placement Plan',
-            order: Object.keys(db.curriculum).length + 1,
-            source: 'placement-plan',
-            subtopics: {
-              [PLACEMENT_PLAN_SUBTOPIC_ID]: {
-                name: 'Plan Additions',
-                order: 1,
-                source: 'placement-plan',
-                problems: { [pid]: newProblem },
-              },
-            },
-          });
-        } else {
-          await writePath(
-            `curriculum/${PLACEMENT_PLAN_TOPIC_ID}/subtopics/${PLACEMENT_PLAN_SUBTOPIC_ID}/problems/${pid}`,
-            newProblem
-          );
+        await applyPatches({ curriculum: nextCurr, 'meta/curriculumInitialized': true });
+      }
+    },
+    [db.curriculum, db.settings.statuses, mode, commitLocal, applyPatches]
+  );
+
+  const deleteCurriculumNode = useCallback<TrackerContextValue['deleteCurriculumNode']>(
+    async (kind, ids) => {
+      const nextCurr: CurriculumTree = JSON.parse(JSON.stringify(db.curriculum)) as CurriculumTree;
+      if (kind === 'topic') {
+        delete nextCurr[ids.tid];
+      } else if (kind === 'subtopic' && ids.sid) {
+        delete nextCurr[ids.tid]?.subtopics?.[ids.sid];
+      } else if (kind === 'problem' && ids.sid && ids.pid) {
+        delete nextCurr[ids.tid]?.subtopics?.[ids.sid]?.problems?.[ids.pid];
+      }
+      if (mode === 'local') {
+        commitLocal((prev) => ({ ...prev, curriculum: nextCurr }));
+      } else {
+        await applyPatches({ curriculum: nextCurr });
+      }
+    },
+    [db.curriculum, mode, commitLocal, applyPatches]
+  );
+
+  const renameStatus = useCallback(
+    async (index: number, newName: string) => {
+      const trimmed = newName.trim();
+      const oldName = db.settings.statuses[index];
+      if (!oldName || !trimmed || oldName === trimmed) return;
+      if (db.settings.statuses.includes(trimmed)) {
+        throw new Error('Status already exists.');
+      }
+
+      const nextStatuses = [...db.settings.statuses];
+      nextStatuses[index] = trimmed;
+
+      const nextSemantics = { ...db.settings.statusSemantics };
+      if (oldName in nextSemantics) {
+        nextSemantics[trimmed] = nextSemantics[oldName]!;
+        delete nextSemantics[oldName];
+      }
+
+      const nextSessions = { ...db.sessions };
+      for (const [sid, s] of Object.entries(nextSessions)) {
+        if (s.status === oldName) {
+          nextSessions[sid] = { ...s, status: trimmed };
         }
       }
 
-      return {
-        topicId: PLACEMENT_PLAN_TOPIC_ID,
-        topicName: 'Placement Plan',
-        subtopicId: PLACEMENT_PLAN_SUBTOPIC_ID,
-        subtopicName: 'Plan Additions',
-        problemId: pid,
-        problem: newProblem,
-        slug: normalized,
-      };
-    },
-    [db.curriculum, mode, commitLocal, writePath]
-  );
-
-  const logProblemSession = useCallback<TrackerContextValue['logProblemSession']>(
-    async (params) => {
-      const target = await ensureProblemInCurriculum(
-        params.slug,
-        params.problemName,
-        params.url
+      const nextCurr = rebuildLatestStatusesInCurriculum(
+        db.curriculum,
+        nextSessions,
+        nextSemantics,
+        nextStatuses[0] || 'Not Touched'
       );
-      const now = Date.now();
-      const sessionId = makeId('sess');
-      const session: SessionRecord = {
-        type: 'problem',
-        mode: params.mode || 'manual',
-        problemId: target.problemId,
-        topicId: target.topicId,
-        subtopicId: target.subtopicId,
-        topicName: target.topicName,
-        subtopicName: target.subtopicName,
-        problemName: target.problem.name,
-        status: params.status,
-        startedAt: params.startedAt ?? now,
-        durationSeconds: Math.max(60, params.durationSeconds),
-        notes: params.notes || '',
-        mistakeNote: params.mistakeNote || '',
-        clientMutationId: sessionId,
-        createdAt: now,
-        updatedAt: now,
-      };
 
       if (mode === 'local') {
-        commitLocal((prev) => {
-          const curTopic = prev.curriculum[target.topicId];
-          const curSub = curTopic?.subtopics?.[target.subtopicId];
-          const curProb = curSub?.problems?.[target.problemId];
-          const nextCurr =
-            curTopic && curSub && curProb
-              ? {
-                  ...prev.curriculum,
-                  [target.topicId]: {
-                    ...curTopic,
-                    subtopics: {
-                      ...curTopic.subtopics,
-                      [target.subtopicId]: {
-                        ...curSub,
-                        problems: {
-                          ...curSub.problems,
-                          [target.problemId]: { ...curProb, latestStatus: params.status },
-                        },
-                      },
-                    },
-                  },
-                }
-              : prev.curriculum;
-          return {
-            ...prev,
-            curriculum: nextCurr,
-            sessions: { ...prev.sessions, [sessionId]: session },
-          };
+        commitLocal((prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            statuses: nextStatuses,
+            statusSemantics: nextSemantics,
+          },
+          sessions: nextSessions,
+          curriculum: nextCurr,
+        }));
+      } else {
+        await applyPatches({
+          'settings/statuses': nextStatuses,
+          'settings/statusSemantics': nextSemantics,
+          sessions: nextSessions,
+          curriculum: nextCurr,
         });
-      } else {
-        await writePath(`sessions/${sessionId}`, session, 'push_idempotent', sessionId);
-        await writePath(
-          `curriculum/${target.topicId}/subtopics/${target.subtopicId}/problems/${target.problemId}/latestStatus`,
-          params.status
-        );
       }
     },
-    [ensureProblemInCurriculum, mode, commitLocal, writePath]
+    [db.settings, db.sessions, db.curriculum, mode, commitLocal, applyPatches]
   );
 
-  const startProblemTimer = useCallback<TrackerContextValue['startProblemTimer']>(
-    async (params) => {
-      const target = await ensureProblemInCurriculum(
-        params.slug,
-        params.problemName,
-        params.url
+  const addStatus = useCallback(
+    async (name: string, semantic: StatusSemantic) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      if (db.settings.statuses.includes(trimmed)) {
+        throw new Error('Status already exists.');
+      }
+      const nextStatuses = [...db.settings.statuses, trimmed];
+      const nextSemantics = { ...db.settings.statusSemantics, [trimmed]: semantic };
+      if (mode === 'local') {
+        commitLocal((prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            statuses: nextStatuses,
+            statusSemantics: nextSemantics,
+          },
+        }));
+      } else {
+        await applyPatches({
+          'settings/statuses': nextStatuses,
+          'settings/statusSemantics': nextSemantics,
+        });
+      }
+    },
+    [db.settings, mode, commitLocal, applyPatches]
+  );
+
+  const deleteStatus = useCallback(
+    async (index: number) => {
+      const target = db.settings.statuses[index];
+      if (!target || index === 0) {
+        throw new Error('Default status cannot be deleted.');
+      }
+      const usedInSessions = Object.values(db.sessions || {}).some(
+        (s) => !s.deletedAt && s.status === target
       );
-      const now = Date.now();
-      const timer: ActiveTimer = {
-        sessionDraftId: makeId('draft'),
-        type: 'problem',
-        topicId: target.topicId,
-        subtopicId: target.subtopicId,
-        problemId: target.problemId,
-        topicName: target.topicName,
-        subtopicName: target.subtopicName,
-        problemName: target.problem.name,
-        status: 'Attempted',
-        notes: '',
-        startedAt: now,
-        elapsedBeforeRun: 0,
-        runningSince: now,
-        isPaused: false,
-        updatedAt: now,
-      };
+      if (usedInSessions) {
+        throw new Error('Cannot delete a status still used by active sessions.');
+      }
+      const nextStatuses = db.settings.statuses.filter((_, i) => i !== index);
+      const nextSemantics = { ...db.settings.statusSemantics };
+      delete nextSemantics[target];
       if (mode === 'local') {
-        commitLocal((prev) => ({ ...prev, activeTimer: timer }));
+        commitLocal((prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            statuses: nextStatuses,
+            statusSemantics: nextSemantics,
+          },
+        }));
       } else {
-        await writePath('activeTimer', timer);
+        await applyPatches({
+          'settings/statuses': nextStatuses,
+          'settings/statusSemantics': nextSemantics,
+        });
       }
     },
-    [ensureProblemInCurriculum, mode, commitLocal, writePath]
+    [db.settings, db.sessions, mode, commitLocal, applyPatches]
   );
-
-  const toggleTimerPause = useCallback(async () => {
-    const t = db.activeTimer;
-    if (!t) return;
-    const now = Date.now();
-    const next: ActiveTimer = t.isPaused
-      ? { ...t, isPaused: false, runningSince: now, updatedAt: now }
-      : {
-          ...t,
-          elapsedBeforeRun:
-            t.elapsedBeforeRun +
-            (t.runningSince ? Math.floor((now - t.runningSince) / 1000) : 0),
-          isPaused: true,
-          runningSince: null,
-          updatedAt: now,
-        };
-    if (mode === 'local') {
-      commitLocal((prev) => ({ ...prev, activeTimer: next }));
-    } else {
-      await writePath('activeTimer', next);
-    }
-  }, [db.activeTimer, mode, commitLocal, writePath]);
-
-  const stopAndSaveTimer = useCallback(
-    async (status: ProblemStatus, notes = '', mistakeNote = '') => {
-      const t = db.activeTimer;
-      if (!t) return;
-      const now = Date.now();
-      const elapsed =
-        t.elapsedBeforeRun +
-        (!t.isPaused && t.runningSince ? Math.floor((now - t.runningSince) / 1000) : 0);
-
-      await logProblemSession({
-        slug: extractSlug(t.problemName || ''),
-        problemName: t.problemName || 'DSA Problem',
-        status,
-        durationSeconds: Math.max(60, elapsed),
-        startedAt: t.startedAt,
-        notes,
-        mistakeNote,
-        mode: 'live',
-      });
-
-      if (mode === 'local') {
-        commitLocal((prev) => ({ ...prev, activeTimer: null }));
-      } else if (clients && user) {
-        await remove(ref(clients.db, `users/${user.uid}/activeTimer`));
-      }
-    },
-    [db.activeTimer, logProblemSession, mode, commitLocal, clients, user]
-  );
-
-  const discardTimer = useCallback(async () => {
-    if (mode === 'local') {
-      commitLocal((prev) => ({ ...prev, activeTimer: null }));
-    } else if (clients && user) {
-      await remove(ref(clients.db, `users/${user.uid}/activeTimer`));
-    }
-  }, [mode, commitLocal, clients, user]);
 
   const addPlanChange = useCallback(
     async (change: Omit<PlanChange, 'id' | 'createdAt'>) => {
@@ -669,10 +881,10 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
           },
         }));
       } else {
-        await writePath(`plan/changes/${id}`, full);
+        await applyPatches({ [`plan/changes/${id}`]: full });
       }
     },
-    [mode, commitLocal, writePath]
+    [mode, commitLocal, applyPatches]
   );
 
   const upsertLog = useCallback<TrackerContextValue['upsertLog']>(
@@ -689,10 +901,10 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
           },
         }));
       } else {
-        await writePath(`logs/${bucket}/${id}`, item);
+        await applyPatches({ [`logs/${bucket}/${id}`]: item });
       }
     },
-    [mode, commitLocal, writePath]
+    [mode, commitLocal, applyPatches]
   );
 
   const deleteLog = useCallback<TrackerContextValue['deleteLog']>(
@@ -721,10 +933,10 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
           settings: { ...prev.settings, ...partial },
         }));
       } else {
-        await writePath('settings', partial, 'update');
+        await applyPatches({ settings: { ...db.settings, ...partial } });
       }
     },
-    [mode, commitLocal, writePath]
+    [mode, db.settings, commitLocal, applyPatches]
   );
 
   const effectivePlan = useMemo(() => {
@@ -732,33 +944,46 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     return applyPlanChanges(db.plan.base, db.plan.changes);
   }, [db.plan.base, db.plan.changes]);
 
+  void summarizeProblemSessions;
+
   const value: TrackerContextValue = {
     mode,
     user,
     authLoading,
     connected,
     pendingQueueCount,
+    migratedCount,
     db,
     effectivePlan,
+    duplicateGroups,
     signInWithGoogle,
     signOutUser,
+    saveLog,
+    undoLog,
+    startTimer,
+    toggleTimerPause,
+    discardTimer,
+    clearActiveTimerAfterSave,
+    editSessionWithHistory,
+    softDeleteSession,
+    restoreSession,
+    mergeDuplicateProblems,
     importPlanSeed,
     restoreBackup,
-    updateDailyTask,
-    saveRecording,
-    toggleGithubCommit,
-    logProblemSession,
-    startProblemTimer,
-    toggleTimerPause,
-    stopAndSaveTimer,
-    discardTimer,
+    syncOfficialA2Z,
+    rebuildAllStatuses,
+    applyCurriculumJson,
+    saveCurriculumNode,
+    deleteCurriculumNode,
+    renameStatus,
+    addStatus,
+    deleteStatus,
     addPlanChange,
     upsertLog,
     deleteLog,
     updateSettings,
   };
 
-  void uid;
   return <TrackerContext.Provider value={value}>{children}</TrackerContext.Provider>;
 }
 
