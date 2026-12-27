@@ -340,6 +340,11 @@ export function applySaveLog(
     nextDb.sessions[sessionId] = session;
     patches[`sessions/${sessionId}`] = session;
     undo.sessionId = sessionId;
+    markTaskDone(
+      input.date || toISTDateKey(startedAt),
+      input.taskId,
+      Math.round(input.durationSeconds / 60)
+    );
   } else if (input.kind === 'development') {
     const dateKey = input.date || todayIST(nowMs);
     const id = makeId('dev');

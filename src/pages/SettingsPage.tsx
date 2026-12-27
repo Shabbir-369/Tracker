@@ -16,6 +16,27 @@ import { Input, Select, Textarea } from '../ui/Input';
 import { Sheet } from '../ui/Sheet';
 import { useToast } from '../ui/Toast';
 
+function collectLeafDiffs(
+  beforeVal: unknown,
+  afterVal: unknown,
+  prefix: string,
+  out: { path: string; before: unknown; after: unknown }[]
+): void {
+  if (JSON.stringify(beforeVal ?? null) === JSON.stringify(afterVal ?? null)) {
+    return;
+  }
+  const isObj = (v: unknown): v is Record<string, unknown> =>
+    !!v && typeof v === 'object' && !Array.isArray(v);
+  if (isObj(beforeVal) && isObj(afterVal)) {
+    const keys = new Set([...Object.keys(beforeVal), ...Object.keys(afterVal)]);
+    for (const k of keys) {
+      collectLeafDiffs(beforeVal[k], afterVal[k], `${prefix}.${k}`, out);
+    }
+    return;
+  }
+  out.push({ path: prefix, before: beforeVal ?? null, after: afterVal ?? null });
+}
+
 export function SettingsPage() {
   const {
     mode,
@@ -575,35 +596,49 @@ export function SettingsPage() {
             </div>
 
             {!previewFullState ? (
-              Object.keys(previewCommit.after || {}).length === 0 ? (
-                <p className="text-[var(--text-muted)]">
-                  Snapshot / checkpoint commit (no field diff).
-                </p>
-              ) : (
-                <div className="border border-[var(--border)] rounded-[var(--radius)] divide-y divide-[var(--border)] max-h-80 overflow-auto">
-                  {Object.keys(previewCommit.after || {}).map((pathKey) => (
-                    <div key={pathKey} className="p-3 space-y-1.5">
-                      <div className="font-mono text-[12px] font-semibold text-[var(--accent)]">
-                        {pathKey}
-                      </div>
-                      <div className="grid sm:grid-cols-2 gap-2 text-[12px] font-mono">
-                        <div className="p-2 bg-[var(--status-red-bg)] rounded-[var(--radius)] overflow-auto max-h-36">
-                          <div className="text-[var(--status-red)] font-semibold mb-1">Before</div>
-                          <pre className="whitespace-pre-wrap">
-                            {JSON.stringify(previewCommit.before?.[pathKey] ?? null, null, 2)}
-                          </pre>
+              (() => {
+                const diffs: { path: string; before: unknown; after: unknown }[] = [];
+                for (const pathKey of Object.keys(previewCommit.after || {})) {
+                  collectLeafDiffs(
+                    previewCommit.before?.[pathKey],
+                    previewCommit.after?.[pathKey],
+                    pathKey,
+                    diffs
+                  );
+                }
+                if (diffs.length === 0) {
+                  return (
+                    <p className="text-[var(--text-muted)]">
+                      No field differences in this commit.
+                    </p>
+                  );
+                }
+                return (
+                  <div className="border border-[var(--border)] rounded-[var(--radius)] divide-y divide-[var(--border)] max-h-80 overflow-auto">
+                    {diffs.map((d) => (
+                      <div key={d.path} className="p-3 space-y-1.5">
+                        <div className="font-mono text-[12px] font-semibold text-[var(--accent)]">
+                          {d.path}
                         </div>
-                        <div className="p-2 bg-[var(--status-green-bg)] rounded-[var(--radius)] overflow-auto max-h-36">
-                          <div className="text-[var(--status-green)] font-semibold mb-1">After</div>
-                          <pre className="whitespace-pre-wrap">
-                            {JSON.stringify(previewCommit.after?.[pathKey] ?? null, null, 2)}
-                          </pre>
+                        <div className="grid sm:grid-cols-2 gap-2 text-[12px] font-mono">
+                          <div className="p-2 bg-[var(--status-red-bg)] rounded-[var(--radius)] overflow-auto max-h-36">
+                            <div className="text-[var(--status-red)] font-semibold mb-1">Before</div>
+                            <pre className="whitespace-pre-wrap">
+                              {JSON.stringify(d.before, null, 2)}
+                            </pre>
+                          </div>
+                          <div className="p-2 bg-[var(--status-green-bg)] rounded-[var(--radius)] overflow-auto max-h-36">
+                            <div className="text-[var(--status-green)] font-semibold mb-1">After</div>
+                            <pre className="whitespace-pre-wrap">
+                              {JSON.stringify(d.after, null, 2)}
+                            </pre>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              )
+                    ))}
+                  </div>
+                );
+              })()
             ) : previewState ? (
               <div className="space-y-3">
                 <div className="grid grid-cols-3 gap-2 p-3 bg-[var(--surface-subtle)] rounded-[var(--radius)] tabular">

@@ -951,11 +951,13 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
 
   const updateSettings = useCallback(
     async (partial: Partial<UserSettings>) => {
-      await commitMutation('Update settings', {
-        settings: { ...db.settings, ...partial },
-      });
+      const patches: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(partial)) {
+        patches[`settings/${k}`] = v;
+      }
+      await commitMutation('Update settings', patches);
     },
-    [db.settings, commitMutation]
+    [commitMutation]
   );
 
   const effectivePlan = useMemo(() => {
