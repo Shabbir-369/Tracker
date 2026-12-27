@@ -1,8 +1,13 @@
 import { useMemo, useState } from 'react';
-import { Copy, Check, Plus, Trash2 } from 'lucide-react';
+import { Copy, Check, Plus, Edit2, Trash2 } from 'lucide-react';
 import { useTracker } from '../data/repository';
 import { daysBetweenIST, todayIST } from '../engine/dates';
 import type { ApplicationLog, ApplicationStage } from '../types/logs';
+import { Button } from '../ui/Button';
+import { Input, Select, Textarea } from '../ui/Input';
+import { Sheet } from '../ui/Sheet';
+import { EmptyState } from '../ui/EmptyState';
+import { useToast } from '../ui/Toast';
 
 const STAGES: { key: ApplicationStage; label: string }[] = [
   { key: 'to_apply', label: 'To apply' },
@@ -23,21 +28,29 @@ I'm Movie, a pre-final year CSE student (8+ CGPA, 450+ DSA in C++, MERN stack). 
 I noticed [Company] is hiring for [Role]. I'd love 15 minutes or a referral if my background fits—my resume is attached.
 
 Best,
-Movie
-[GitHub] · [LinkedIn]`;
+Movie`;
 
-const REFERRAL_TEMPLATE = `Hi [Name], hope you're doing well! I'm applying for [Role] ([Job ID/Link]) at [Company]. I'm a 2027 CSE grad (8+ CGPA, CodeSprint'26 winner, C++ DSA + MERN). Here is my live project: [Live Link]. If you're open to referring me, I'd really appreciate it—happy to share my tailored resume.`;
+const REFERRAL_TEMPLATE = `Hi [Name], hope you're doing well! I'm applying for [Role] ([Job ID/Link]) at [Company]. I'm a 2027 CSE grad (8+ CGPA, CodeSprint'26 winner, C++ DSA + MERN). Here is my live project: [Live Link]. If you're open to referring me, I'd really appreciate it.`;
 
 export function ApplicationsPage() {
   const { db, upsertLog, deleteLog } = useTracker();
+  const { showToast } = useToast();
   const today = todayIST();
   const followUpDays = db.settings.thresholds.followUpDays || 5;
+
+  const [search, setSearch] = useState('');
+  const [stageFilter, setStageFilter] = useState('');
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [editing, setEditing] = useState<ApplicationLog | null>(null);
 
   const [company, setCompany] = useState('');
   const [role, setRole] = useState('');
   const [tier, setTier] = useState<ApplicationLog['tier']>('20+_LPA');
   const [channel, setChannel] = useState<ApplicationLog['channel']>('off_campus');
-  const stage: ApplicationStage = 'applied';
+  const [stage, setStage] = useState<ApplicationStage>('applied');
+  const [link, setLink] = useState('');
+  const [referralContact, setReferralContact] = useState('');
+  const [notes, setNotes] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const apps = useMemo(
@@ -47,6 +60,17 @@ export function ApplicationsPage() {
       ),
     [db.logs.applications]
   );
+
+  const filteredApps = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return apps.filter((a) => {
+      if (stageFilter && a.stage !== stageFilter) return false;
+      if (q && !`${a.company} ${a.role} ${a.notes || ''}`.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [apps, search, stageFilter]);
 
   const dueFollowUps = useMemo(
     () =>
@@ -59,11 +83,36 @@ export function ApplicationsPage() {
     [apps, today, followUpDays]
   );
 
-  const handleAdd = async (e: React.FormEvent) => {
+  const openEditor = (app?: ApplicationLog) => {
+    if (app) {
+      setEditing(app);
+      setCompany(app.company);
+      setRole(app.role);
+      setTier(app.tier);
+      setChannel(app.channel);
+      setStage(app.stage);
+      setLink(app.link || '');
+      setReferralContact(app.referralContact || '');
+      setNotes(app.notes || '');
+    } else {
+      setEditing(null);
+      setCompany('');
+      setRole('');
+      setTier('20+_LPA');
+      setChannel('off_campus');
+      setStage('applied');
+      setLink('');
+      setReferralContact('');
+      setNotes('');
+    }
+    setSheetOpen(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!company.trim() || !role.trim()) return;
-    const id = `app_${Date.now().toString(36)}`;
     const now = Date.now();
+    const id = editing?.id || `app_${now.toString(36)}`;
     await upsertLog('applications', id, {
       id,
       company: company.trim(),
@@ -71,29 +120,18 @@ export function ApplicationsPage() {
       tier,
       channel,
       stage,
-      appliedDate: today,
-      createdAt: now,
+      appliedDate:
+        editing?.appliedDate || (stage === 'to_apply' ? undefined : today),
+      lastFollowUpDate: editing?.lastFollowUpDate,
+      link: link.trim(),
+      referralContact: referralContact.trim(),
+      notes: notes.trim(),
+      createdAt: editing?.createdAt || now,
       updatedAt: now,
     });
-    setCompany('');
-    setRole('');
-  };
-
-  const handleStageChange = async (app: ApplicationLog, nextStage: ApplicationStage) => {
-    await upsertLog('applications', app.id, {
-      ...app,
-      stage: nextStage,
-      appliedDate:
-        nextStage !== 'to_apply' && !app.appliedDate ? today : app.appliedDate,
-      updatedAt: Date.now(),
-    });
-  };
-
-  const handleMarkFollowedUp = async (app: ApplicationLog) => {
-    await upsertLog('applications', app.id, {
-      ...app,
-      lastFollowUpDate: today,
-      updatedAt: Date.now(),
+    setSheetOpen(false);
+    showToast(editing ? 'Application updated' : 'Application added', {
+      tone: 'success',
     });
   };
 
@@ -105,201 +143,283 @@ export function ApplicationsPage() {
 
   return (
     <div className="space-y-6">
-      <header className="pb-4 border-b border-[var(--rule)]">
-        <h1 className="font-display text-2xl sm:text-3xl font-bold">Applications</h1>
-        <p className="text-sm text-[var(--ink-muted)] mt-1">
-          Off-campus, referral, and campus pipeline. Follow-up alert triggers after {followUpDays}{' '}
-          days.
-        </p>
+      <header className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[var(--border)]">
+        <div>
+          <h1 className="text-[24px] font-semibold tracking-tight">Applications</h1>
+          <p className="text-[13px] text-[var(--text-muted)]">
+            {apps.length} total · Follow-up alerts after {followUpDays} days.
+          </p>
+        </div>
+        <Button variant="primary" onClick={() => openEditor()}>
+          <Plus className="w-4 h-4" /> Add application
+        </Button>
       </header>
 
-      {/* Follow-up Due Alert */}
       {dueFollowUps.length > 0 && (
-        <section className="border border-[var(--station-yellow)] bg-[var(--surface)] rounded-[var(--radius-sm)] p-4 space-y-2">
-          <h2 className="font-display text-sm font-bold">
+        <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-2">
+          <div className="text-[15px] font-medium">
             Follow-up due ({dueFollowUps.length})
-          </h2>
-          <div className="divide-y divide-[var(--rule)] text-xs">
+          </div>
+          <div className="divide-y divide-[var(--border)] text-[13px]">
             {dueFollowUps.map((a) => (
               <div key={a.id} className="py-2 flex items-center justify-between gap-2">
                 <span>
                   <strong>{a.company}</strong> — {a.role} (since{' '}
                   {a.lastFollowUpDate || a.appliedDate})
                 </span>
-                <button
-                  type="button"
-                  onClick={() => void handleMarkFollowedUp(a)}
-                  className="px-2.5 py-1 border border-[var(--route-blue)] text-[var(--route-blue)] rounded-[2px] font-semibold"
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    void upsertLog('applications', a.id, {
+                      ...a,
+                      lastFollowUpDate: today,
+                      updatedAt: Date.now(),
+                    }).then(() => showToast('Marked followed up', { tone: 'success' }))
+                  }
                 >
                   Mark followed up
-                </button>
+                </Button>
               </div>
             ))}
           </div>
         </section>
       )}
 
-      {/* Add Application Form */}
-      <form
-        onSubmit={(e) => void handleAdd(e)}
-        className="border border-[var(--rule)] bg-[var(--surface)] rounded-[var(--radius-sm)] p-4 grid sm:grid-cols-6 gap-2.5 text-xs"
-      >
-        <input
-          type="text"
-          required
-          placeholder="Company"
-          value={company}
-          onChange={(e) => setCompany(e.target.value)}
-          className="sm:col-span-2 px-2.5 py-1.5 border border-[var(--rule)] bg-[var(--paper)] rounded-[var(--radius-sm)]"
-        />
-        <input
-          type="text"
-          required
-          placeholder="Role"
-          value={role}
-          onChange={(e) => setRole(e.target.value)}
-          className="px-2.5 py-1.5 border border-[var(--rule)] bg-[var(--paper)] rounded-[var(--radius-sm)]"
-        />
-        <select
-          value={tier}
-          onChange={(e) => setTier(e.target.value as ApplicationLog['tier'])}
-          className="px-2 py-1.5 border border-[var(--rule)] bg-[var(--paper)] rounded-[var(--radius-sm)]"
-        >
-          <option value="20+_LPA">20+ LPA</option>
-          <option value="8-15_LPA">8–15 LPA</option>
-          <option value="internship">Internship</option>
-        </select>
-        <select
-          value={channel}
-          onChange={(e) => setChannel(e.target.value as ApplicationLog['channel'])}
-          className="px-2 py-1.5 border border-[var(--rule)] bg-[var(--paper)] rounded-[var(--radius-sm)]"
-        >
-          <option value="off_campus">Off-campus</option>
-          <option value="referral">Referral</option>
-          <option value="cold_email">Cold email</option>
-          <option value="campus">Campus</option>
-        </select>
-        <button
-          type="submit"
-          className="inline-flex items-center justify-center gap-1 px-3 py-1.5 bg-[var(--route-blue)] text-white font-semibold rounded-[var(--radius-sm)]"
-        >
-          <Plus className="w-3.5 h-3.5" /> Add
-        </button>
-      </form>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div className="sm:col-span-2">
+          <Input
+            type="search"
+            placeholder="Search company, role, notes..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+        <Select value={stageFilter} onChange={(e) => setStageFilter(e.target.value)}>
+          <option value="">All stages</option>
+          {STAGES.map((s) => (
+            <option key={s.key} value={s.key}>
+              {s.label}
+            </option>
+          ))}
+        </Select>
+      </div>
 
-      {/* Pipeline Table */}
-      <section className="border border-[var(--rule)] bg-[var(--surface)] rounded-[var(--radius-sm)] overflow-x-auto">
-        <table className="w-full text-left border-collapse text-xs">
-          <thead>
-            <tr className="border-b border-[var(--rule)] bg-[var(--surface-alt)] text-[var(--ink-muted)] font-display">
-              <th className="py-2.5 px-3">Company</th>
-              <th className="py-2.5 px-3">Role</th>
-              <th className="py-2.5 px-3">Tier</th>
-              <th className="py-2.5 px-3">Channel</th>
-              <th className="py-2.5 px-3">Stage</th>
-              <th className="py-2.5 px-3">Applied</th>
-              <th className="py-2.5 px-3"></th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[var(--rule)]">
-            {apps.length === 0 ? (
-              <tr>
-                <td colSpan={7} className="py-6 px-4 text-center text-[var(--ink-muted)]">
-                  No applications logged yet. Start applying from Week 1.
-                </td>
+      {filteredApps.length === 0 ? (
+        <EmptyState
+          title="No applications match"
+          description="Add your first application or clear the filter."
+        />
+      ) : (
+        <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] overflow-x-auto">
+          <table className="w-full text-left border-collapse text-[13px]">
+            <thead>
+              <tr className="border-b border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-muted)]">
+                <th className="py-2.5 px-3 font-medium">Company</th>
+                <th className="py-2.5 px-3 font-medium">Role</th>
+                <th className="py-2.5 px-3 font-medium">Tier</th>
+                <th className="py-2.5 px-3 font-medium">Stage</th>
+                <th className="py-2.5 px-3 font-medium">Applied</th>
+                <th className="py-2.5 px-3"></th>
               </tr>
-            ) : (
-              apps.map((a) => (
-                <tr key={a.id} className="hover:bg-[var(--surface-alt)]">
-                  <td className="py-2 px-3 font-semibold">{a.company}</td>
-                  <td className="py-2 px-3">{a.role}</td>
-                  <td className="py-2 px-3 tabular">{a.tier}</td>
-                  <td className="py-2 px-3">{a.channel}</td>
-                  <td className="py-2 px-3">
-                    <select
+            </thead>
+            <tbody className="divide-y divide-[var(--border)]">
+              {filteredApps.map((a) => (
+                <tr key={a.id} className="hover:bg-[var(--surface-subtle)]">
+                  <td className="py-2.5 px-3 font-medium">{a.company}</td>
+                  <td className="py-2.5 px-3">{a.role}</td>
+                  <td className="py-2.5 px-3 tabular text-[var(--text-muted)]">{a.tier}</td>
+                  <td className="py-2.5 px-3">
+                    <Select
                       value={a.stage}
                       onChange={(e) =>
-                        void handleStageChange(a, e.target.value as ApplicationStage)
+                        void upsertLog('applications', a.id, {
+                          ...a,
+                          stage: e.target.value as ApplicationStage,
+                          appliedDate:
+                            e.target.value !== 'to_apply' && !a.appliedDate
+                              ? today
+                              : a.appliedDate,
+                          updatedAt: Date.now(),
+                        })
                       }
-                      className="px-2 py-1 border border-[var(--rule)] bg-[var(--paper)] rounded-[2px]"
                     >
                       {STAGES.map((s) => (
                         <option key={s.key} value={s.key}>
                           {s.label}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                   </td>
-                  <td className="py-2 px-3 tabular text-[var(--ink-muted)]">
+                  <td className="py-2.5 px-3 tabular text-[var(--text-muted)]">
                     {a.appliedDate || '—'}
                   </td>
-                  <td className="py-2 px-3 text-right">
-                    <button
-                      type="button"
+                  <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                    <Button size="sm" variant="ghost" onClick={() => openEditor(a)}>
+                      <Edit2 className="w-3.5 h-3.5" />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
                       onClick={() => void deleteLog('applications', a.id)}
-                      className="p-1 text-[var(--ink-muted)] hover:text-[var(--late)]"
-                      aria-label={`Delete ${a.company}`}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    </Button>
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </section>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* Templates */}
       <div className="grid sm:grid-cols-2 gap-4">
-        <section className="border border-[var(--rule)] bg-[var(--surface)] rounded-[var(--radius-sm)] p-4 space-y-2">
+        <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-2">
           <div className="flex items-center justify-between">
-            <h2 className="font-display text-sm font-bold">Cold email (&lt;120 words)</h2>
-            <button
-              type="button"
+            <h2 className="text-[15px] font-medium">Cold email (&lt;120 words)</h2>
+            <Button
+              size="sm"
               onClick={() => void copyTemplate('cold', COLD_EMAIL_TEMPLATE)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-[var(--rule)] rounded-[2px]"
             >
               {copiedKey === 'cold' ? (
                 <>
-                  <Check className="w-3 h-3 text-[var(--on-time)]" /> Copied
+                  <Check className="w-3.5 h-3.5 text-[var(--status-green)]" /> Copied
                 </>
               ) : (
                 <>
-                  <Copy className="w-3 h-3" /> Copy
+                  <Copy className="w-3.5 h-3.5" /> Copy
                 </>
               )}
-            </button>
+            </Button>
           </div>
-          <pre className="text-xs text-[var(--ink-muted)] whitespace-pre-wrap font-sans">
+          <pre className="text-[13px] text-[var(--text-muted)] whitespace-pre-wrap font-sans">
             {COLD_EMAIL_TEMPLATE}
           </pre>
         </section>
 
-        <section className="border border-[var(--rule)] bg-[var(--surface)] rounded-[var(--radius-sm)] p-4 space-y-2">
+        <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-2">
           <div className="flex items-center justify-between">
-            <h2 className="font-display text-sm font-bold">Referral message</h2>
-            <button
-              type="button"
+            <h2 className="text-[15px] font-medium">Referral message</h2>
+            <Button
+              size="sm"
               onClick={() => void copyTemplate('ref', REFERRAL_TEMPLATE)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-[var(--rule)] rounded-[2px]"
             >
               {copiedKey === 'ref' ? (
                 <>
-                  <Check className="w-3 h-3 text-[var(--on-time)]" /> Copied
+                  <Check className="w-3.5 h-3.5 text-[var(--status-green)]" /> Copied
                 </>
               ) : (
                 <>
-                  <Copy className="w-3 h-3" /> Copy
+                  <Copy className="w-3.5 h-3.5" /> Copy
                 </>
               )}
-            </button>
+            </Button>
           </div>
-          <pre className="text-xs text-[var(--ink-muted)] whitespace-pre-wrap font-sans">
+          <pre className="text-[13px] text-[var(--text-muted)] whitespace-pre-wrap font-sans">
             {REFERRAL_TEMPLATE}
           </pre>
         </section>
       </div>
+
+      <Sheet
+        open={sheetOpen}
+        onClose={() => setSheetOpen(false)}
+        title={editing ? 'Edit application' : 'Add application'}
+      >
+        <form onSubmit={(e) => void handleSave(e)} className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <label className="space-y-1 block">
+              <span className="text-[13px] text-[var(--text-muted)]">Company</span>
+              <Input
+                autoFocus
+                required
+                value={company}
+                onChange={(e) => setCompany(e.target.value)}
+              />
+            </label>
+            <label className="space-y-1 block">
+              <span className="text-[13px] text-[var(--text-muted)]">Role</span>
+              <Input
+                required
+                value={role}
+                onChange={(e) => setRole(e.target.value)}
+              />
+            </label>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <label className="space-y-1 block">
+              <span className="text-[13px] text-[var(--text-muted)]">Tier</span>
+              <Select
+                value={tier}
+                onChange={(e) => setTier(e.target.value as ApplicationLog['tier'])}
+              >
+                <option value="20+_LPA">20+ LPA</option>
+                <option value="8-15_LPA">8–15 LPA</option>
+                <option value="internship">Internship</option>
+              </Select>
+            </label>
+            <label className="space-y-1 block">
+              <span className="text-[13px] text-[var(--text-muted)]">Channel</span>
+              <Select
+                value={channel}
+                onChange={(e) =>
+                  setChannel(e.target.value as ApplicationLog['channel'])
+                }
+              >
+                <option value="off_campus">Off-campus</option>
+                <option value="referral">Referral</option>
+                <option value="cold_email">Cold email</option>
+                <option value="campus">Campus</option>
+              </Select>
+            </label>
+            <label className="space-y-1 block">
+              <span className="text-[13px] text-[var(--text-muted)]">Stage</span>
+              <Select
+                value={stage}
+                onChange={(e) => setStage(e.target.value as ApplicationStage)}
+              >
+                {STAGES.map((s) => (
+                  <option key={s.key} value={s.key}>
+                    {s.label}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          </div>
+          <label className="space-y-1 block">
+            <span className="text-[13px] text-[var(--text-muted)]">Job link</span>
+            <Input
+              type="url"
+              value={link}
+              onChange={(e) => setLink(e.target.value)}
+              placeholder="https://..."
+            />
+          </label>
+          <label className="space-y-1 block">
+            <span className="text-[13px] text-[var(--text-muted)]">Referral contact</span>
+            <Input
+              value={referralContact}
+              onChange={(e) => setReferralContact(e.target.value)}
+            />
+          </label>
+          <label className="space-y-1 block">
+            <span className="text-[13px] text-[var(--text-muted)]">Notes</span>
+            <Textarea
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="ghost" onClick={() => setSheetOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary">
+              Save
+            </Button>
+          </div>
+        </form>
+      </Sheet>
     </div>
   );
 }

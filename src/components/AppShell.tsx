@@ -1,0 +1,325 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { NavLink } from 'react-router-dom';
+import {
+  CheckSquare,
+  Code2,
+  Briefcase,
+  TrendingUp,
+  BookOpen,
+  Search,
+  User as UserIcon,
+  Sun,
+  Moon,
+  Play,
+  Pause,
+  Square,
+  X,
+} from 'lucide-react';
+import { useTracker } from '../data/repository';
+import type { LogSheetPrefill } from './LogSheet';
+
+interface AppShellProps {
+  children: ReactNode;
+  onOpenLogSheet: (prefill?: LogSheetPrefill) => void;
+  onOpenSearch: () => void;
+}
+
+const NAV_ITEMS = [
+  { to: '/', label: 'Today', icon: CheckSquare, end: true },
+  { to: '/dsa', label: 'DSA', icon: Code2, end: false },
+  { to: '/applications', label: 'Applications', icon: Briefcase, end: false },
+  { to: '/progress', label: 'Progress', icon: TrendingUp, end: false },
+  { to: '/plan', label: 'Plan', icon: BookOpen, end: false },
+];
+
+function formatClock(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  return [h, m, rem].map((v) => String(v).padStart(2, '0')).join(':');
+}
+
+export function AppShell({ children, onOpenLogSheet, onOpenSearch }: AppShellProps) {
+  const {
+    mode,
+    user,
+    authLoading,
+    connected,
+    pendingQueueCount,
+    db,
+    signInWithGoogle,
+    toggleTimerPause,
+    discardTimer,
+  } = useTracker();
+
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    if (typeof window === 'undefined') return 'light';
+    return window.localStorage.getItem('placement_theme') === 'dark' ? 'dark' : 'light';
+  });
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    window.localStorage.setItem('placement_theme', theme);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', theme === 'dark' ? '#09090B' : '#FAFAFA');
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    if (!db.activeTimer || db.activeTimer.isPaused) return;
+    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [db.activeTimer]);
+
+  const timerSeconds = (() => {
+    const t = db.activeTimer;
+    if (!t) return 0;
+    let total = Number(t.elapsedBeforeRun || 0);
+    if (!t.isPaused && t.runningSince) {
+      total += Math.floor((nowTick - Number(t.runningSince)) / 1000);
+    }
+    return Math.max(0, total);
+  })();
+
+  const handleStopTimer = () => {
+    const t = db.activeTimer;
+    if (!t) return;
+    onOpenLogSheet({
+      kind: t.type === 'study' ? 'study' : 'dsa',
+      problemId: t.problemId,
+      problemName: t.problemName || undefined,
+      topicId: t.topicId,
+      subtopicId: t.subtopicId,
+      label: t.label,
+      durationMinutes: Math.max(1, Math.round(timerSeconds / 60)),
+      fromTimer: true,
+    });
+  };
+
+  const toggleTheme = () => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+
+  return (
+    <div className="min-h-screen flex flex-col md:flex-row bg-[var(--bg)] text-[var(--text)]">
+      {/* Desktop Narrow Sidebar */}
+      <aside className="hidden md:flex md:w-56 md:shrink-0 md:flex-col md:sticky md:top-0 md:h-screen border-r border-[var(--border)] bg-[var(--surface)]">
+        <div className="px-4 py-4 border-b border-[var(--border)] flex items-center justify-between">
+          <span className="text-[15px] font-semibold tracking-tight">Placement 2027</span>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="p-1.5 rounded-[var(--radius)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)]"
+            aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+          >
+            {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+          </button>
+        </div>
+
+        <nav className="flex-1 p-2 space-y-1 overflow-y-auto" aria-label="Main navigation">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                className={({ isActive }) =>
+                  `flex items-center gap-2.5 px-3 py-2 text-[15px] rounded-[var(--radius)] transition-colors ${
+                    isActive
+                      ? 'bg-[var(--accent-subtle)] text-[var(--accent)] font-medium'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)]'
+                  }`
+                }
+              >
+                <Icon className="w-4 h-4 shrink-0" strokeWidth={1.8} />
+                <span>{item.label}</span>
+              </NavLink>
+            );
+          })}
+        </nav>
+
+        <div className="p-3 border-t border-[var(--border)] space-y-2">
+          <button
+            type="button"
+            onClick={onOpenSearch}
+            className="w-full flex items-center justify-between px-3 py-1.5 text-[13px] text-[var(--text-muted)] bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[var(--radius)] hover:text-[var(--text)]"
+          >
+            <span className="flex items-center gap-2">
+              <Search className="w-3.5 h-3.5" />
+              <span>Search</span>
+            </span>
+            <kbd className="font-mono text-[13px]">/</kbd>
+          </button>
+
+          <NavLink
+            to="/settings"
+            className={({ isActive }) =>
+              `flex items-center justify-between px-3 py-2 text-[13px] rounded-[var(--radius)] border ${
+                isActive
+                  ? 'border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--accent)]'
+                  : 'border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-subtle)]'
+              }`
+            }
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <UserIcon className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                {mode === 'local'
+                  ? 'Local mode'
+                  : user
+                    ? user.displayName || user.email
+                    : 'Sign in'}
+              </span>
+            </span>
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                mode === 'local' || connected
+                  ? 'bg-[var(--status-green)]'
+                  : 'bg-[var(--status-red)]'
+              }`}
+              title={
+                mode === 'local'
+                  ? 'Local mode (not synced)'
+                  : connected
+                    ? 'Connected to Firebase'
+                    : `Offline (${pendingQueueCount} queued)`
+              }
+            />
+          </NavLink>
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex-1 min-w-0 flex flex-col pb-20 md:pb-8">
+        {/* Mobile Top Bar */}
+        <header className="md:hidden sticky top-0 z-30 flex items-center justify-between px-4 py-3 bg-[var(--surface)] border-b border-[var(--border)]">
+          <span className="text-[15px] font-semibold">Placement 2027</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenSearch}
+              className="p-2 rounded-[var(--radius)] text-[var(--text-muted)]"
+              aria-label="Search"
+            >
+              <Search className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="p-2 rounded-[var(--radius)] text-[var(--text-muted)]"
+              aria-label="Toggle theme"
+            >
+              {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+            </button>
+            <NavLink
+              to="/settings"
+              className="p-2 rounded-[var(--radius)] text-[var(--text-muted)]"
+              aria-label="Settings and profile"
+            >
+              <UserIcon className="w-4 h-4" />
+            </NavLink>
+          </div>
+        </header>
+
+        {/* Persistent Header Timer (visible on every screen when active) */}
+        {db.activeTimer && (
+          <div className="sticky top-[49px] md:top-0 z-20 bg-[var(--surface)] border-b border-[var(--border)] px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  db.activeTimer.isPaused
+                    ? 'bg-[var(--text-muted)]'
+                    : 'bg-[var(--status-green)]'
+                }`}
+              />
+              <span className="text-[13px] font-medium truncate">
+                {db.activeTimer.problemName || db.activeTimer.label || 'Study session'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-[15px] font-semibold tabular">
+                {formatClock(timerSeconds)}
+              </span>
+              <button
+                type="button"
+                onClick={() => void toggleTimerPause()}
+                className="px-2 py-1 text-[13px] border border-[var(--border)] rounded-[var(--radius)] hover:bg-[var(--surface-subtle)] inline-flex items-center gap-1"
+              >
+                {db.activeTimer.isPaused ? (
+                  <>
+                    <Play className="w-3.5 h-3.5" /> Resume
+                  </>
+                ) : (
+                  <>
+                    <Pause className="w-3.5 h-3.5" /> Pause
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleStopTimer}
+                className="px-2.5 py-1 text-[13px] font-medium bg-[var(--accent)] text-[var(--accent-fg)] rounded-[var(--radius)] inline-flex items-center gap-1"
+              >
+                <Square className="w-3.5 h-3.5" /> Stop
+              </button>
+              <button
+                type="button"
+                onClick={() => void discardTimer()}
+                className="p-1 text-[var(--text-muted)] hover:text-[var(--status-red)]"
+                aria-label="Discard timer"
+                title="Discard timer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Firebase Sign-in Prompt if configured and signed out */}
+        {mode === 'firebase' && !authLoading && !user && (
+          <div className="bg-[var(--surface)] border-b border-[var(--border)] px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[13px]">
+            <span>Sign in with Google to sync your real Firebase data.</span>
+            <button
+              type="button"
+              onClick={() => void signInWithGoogle()}
+              className="px-3 py-1 bg-[var(--accent)] text-[var(--accent-fg)] font-medium rounded-[var(--radius)]"
+            >
+              Continue with Google
+            </button>
+          </div>
+        )}
+
+        <main className="flex-1 px-4 py-6 sm:px-8 sm:py-8 w-full max-w-4xl mx-auto">
+          {children}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Tabs */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[var(--surface)] border-t border-[var(--border)] grid grid-cols-5"
+      >
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          return (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              className={({ isActive }) =>
+                `flex flex-col items-center justify-center py-2 min-h-[52px] text-[13px] ${
+                  isActive ? 'text-[var(--accent)] font-medium' : 'text-[var(--text-muted)]'
+                }`
+              }
+            >
+              <Icon className="w-4 h-4 mb-0.5" strokeWidth={1.8} />
+              <span>{item.label}</span>
+            </NavLink>
+          );
+        })}
+      </nav>
+    </div>
+  );
+}

@@ -1,38 +1,68 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useTracker } from '../data/repository';
 import { addDaysIST, toISTDateKey, todayIST } from '../engine/dates';
-import { computeHintFreeShare, summarizeProblemSessions } from '../engine/dsa';
+import {
+  computeHintFreeShare,
+  computeStudyStreak,
+  summarizeProblemSessions,
+} from '../engine/dsa';
 import {
   compute14DayForecast,
   computeRecoveryOptions,
   computeRunningStatus,
 } from '../engine/analytics';
+import { buildDaySchedule, isTaskCompleted } from '../engine/scheduler';
+import { SimpleBarChart, SimpleLineChart } from '../ui/Chart';
+import { EmptyState } from '../ui/EmptyState';
+import { Button } from '../ui/Button';
 
 export function ProgressPage() {
   const { db, effectivePlan } = useTracker();
   const today = todayIST();
+  const semantics = db.settings.statusSemantics;
+  const [openWeek, setOpenWeek] = useState<number | null>(null);
 
-  const summaries = useMemo(() => summarizeProblemSessions(db.sessions), [db.sessions]);
-  const hintFree = useMemo(() => computeHintFreeShare(db.sessions), [db.sessions]);
+  const summaries = useMemo(
+    () => summarizeProblemSessions(db.sessions, semantics),
+    [db.sessions, semantics]
+  );
+  const hintFree = useMemo(
+    () => computeHintFreeShare(db.sessions, semantics),
+    [db.sessions, semantics]
+  );
+  const streak = useMemo(
+    () => computeStudyStreak(db.sessions, today),
+    [db.sessions, today]
+  );
 
   const running = useMemo(
-    () => (effectivePlan ? computeRunningStatus(today, effectivePlan, db.sessions) : null),
-    [today, effectivePlan, db.sessions]
+    () =>
+      effectivePlan
+        ? computeRunningStatus(today, effectivePlan, db.sessions, semantics)
+        : null,
+    [today, effectivePlan, db.sessions, semantics]
   );
 
   const forecast = useMemo(
-    () => (effectivePlan ? compute14DayForecast(today, effectivePlan, db.sessions) : null),
-    [today, effectivePlan, db.sessions]
+    () =>
+      effectivePlan
+        ? compute14DayForecast(today, effectivePlan, db.sessions, semantics)
+        : null,
+    [today, effectivePlan, db.sessions, semantics]
   );
 
   const recovery = useMemo(
-    () => (running && running.deltaProblems < 0 ? computeRecoveryOptions(Math.abs(running.deltaProblems)) : []),
+    () =>
+      running && running.deltaProblems < 0
+        ? computeRecoveryOptions(Math.abs(running.deltaProblems))
+        : [],
     [running]
   );
 
-  // Study hours & heatmap
-  const { totalHours, dayMinutes } = useMemo(() => {
+  // Study hours, 12-week velocity, and 26-week heatmap
+  const { totalHours, dayMinutes, weeklyBars } = useMemo(() => {
     let sec = 0;
     const map: Record<string, number> = {};
     for (const s of Object.values(db.sessions || {})) {
@@ -42,10 +72,24 @@ export function ProgressPage() {
       sec += dur;
       map[d] = (map[d] || 0) + Math.round(dur / 60);
     }
-    return { totalHours: (sec / 3600).toFixed(1), dayMinutes: map };
-  }, [db.sessions]);
 
-  // 12-week heatmap cells
+    const bars: { label: string; value: number }[] = [];
+    for (let i = 7; i >= 0; i--) {
+      const start = addDaysIST(today, -i * 7 - 6);
+      let mins = 0;
+      for (let j = 0; j < 7; j++) {
+        mins += map[addDaysIST(start, j)] || 0;
+      }
+      bars.push({ label: start.slice(5), value: mins });
+    }
+
+    return {
+      totalHours: (sec / 3600).toFixed(1),
+      dayMinutes: map,
+      weeklyBars: bars,
+    };
+  }, [db.sessions, today]);
+
   const heatmapDays = useMemo(() => {
     const out: { date: string; mins: number }[] = [];
     for (let i = 83; i >= 0; i--) {
@@ -55,43 +99,48 @@ export function ProgressPage() {
     return out;
   }, [today, dayMinutes]);
 
-  // Logs metrics
-  const sqlDone = Object.keys(db.logs.sql || {}).length;
-  const aptLogs = Object.values(db.logs.aptitude || {});
-  const aptAttempted = aptLogs.reduce((s, a) => s + a.attempted, 0);
-  const aptCorrect = aptLogs.reduce((s, a) => s + a.correct, 0);
-  const aptAcc = aptAttempted > 0 ? Math.round((aptCorrect / aptAttempted) * 100) : 0;
+  const statusMix = useMemo(() => {
+    const counts: Record<string, number> = {};
+    let total = 0;
+    for (const t of Object.values(db.curriculum || {})) {
+      for (const s of Object.values(t.subtopics || {})) {
+        for (const p of Object.values(s.problems || {})) {
+          total++;
+          const st = p.latestStatus || db.settings.statuses[0] || 'Not Touched';
+          counts[st] = (counts[st] || 0) + 1;
+        }
+      }
+    }
+    return { counts, total };
+  }, [db.curriculum, db.settings.statuses]);
 
-  const apps = Object.values(db.logs.applications || {});
-  const sentApps = apps.filter((a) => a.stage !== 'to_apply');
-  const repliedApps = sentApps.filter((a) =>
-    ['oa', 'interview', 'offer', 'rejected'].includes(a.stage)
+  const pastReviews = useMemo(
+    () =>
+      Object.values(db.logs.reviews || {}).sort(
+        (a, b) => Number(b.createdAt) - Number(a.createdAt)
+      ),
+    [db.logs.reviews]
   );
-  const replyRate = sentApps.length > 0 ? Math.round((repliedApps.length / sentApps.length) * 100) : 0;
-
-  const mocks = Object.values(db.logs.mocks || {}).sort((a, b) => a.date.localeCompare(b.date));
-  const recordings = Object.values(db.daily || {})
-    .filter((d) => d.recording?.done && d.recording.wpm)
-    .sort((a, b) => a.date.localeCompare(b.date));
 
   if (!effectivePlan || !db.plan.base) {
     return (
-      <div className="space-y-4">
-        <header className="pb-4 border-b border-[var(--rule)]">
-          <h1 className="font-display text-2xl sm:text-3xl font-bold">Progress</h1>
+      <div className="space-y-6">
+        <header className="pb-4 border-b border-[var(--border)]">
+          <h1 className="text-[24px] font-semibold tracking-tight">Progress</h1>
         </header>
-        <div className="border border-[var(--rule)] bg-[var(--surface)] rounded-[var(--radius-sm)] p-5 text-sm">
-          Import <code>plan-seed.json</code> in{' '}
-          <Link to="/settings" className="text-[var(--route-blue)] underline">
-            Settings
-          </Link>{' '}
-          to view targets and forecasts.
-        </div>
+        <EmptyState
+          title="Import your plan first"
+          description="Upload plan-seed.json in Settings to see targets and forecasts."
+          action={
+            <Link to="/settings">
+              <Button variant="primary">Open Settings</Button>
+            </Link>
+          }
+        />
       </div>
     );
   }
 
-  // Monthly DSA trajectory points: Original vs Current vs Actual
   const months = effectivePlan.monthlyTargets.map((m, i) => {
     const baseNum = parseInt(db.plan.base!.monthlyTargets[i]?.DSA || '0', 10) || 0;
     const curNum = parseInt(m.DSA, 10) || 0;
@@ -103,249 +152,234 @@ export function ProgressPage() {
     return { label: m['End of'], base: baseNum, current: curNum, actual };
   });
 
-  const maxY = 460;
-  const chartW = 560;
-  const chartH = 180;
-  const toX = (idx: number) => 36 + (idx / (months.length - 1)) * (chartW - 56);
-  const toY = (val: number) => chartH - 24 - (val / maxY) * (chartH - 40);
-
-  const pathFor = (getter: (m: (typeof months)[number]) => number) =>
-    months.map((m, i) => `${i === 0 ? 'M' : 'L'} ${toX(i).toFixed(1)} ${toY(getter(m)).toFixed(1)}`).join(' ');
+  const sqlDone = Object.keys(db.logs.sql || {}).length;
+  const aptLogs = Object.values(db.logs.aptitude || {});
+  const aptAttempted = aptLogs.reduce((s, a) => s + a.attempted, 0);
+  const aptCorrect = aptLogs.reduce((s, a) => s + a.correct, 0);
+  const aptAcc = aptAttempted > 0 ? Math.round((aptCorrect / aptAttempted) * 100) : 0;
+  const apps = Object.values(db.logs.applications || {});
+  const sentApps = apps.filter((a) => a.stage !== 'to_apply');
+  const repliedApps = sentApps.filter((a) =>
+    ['oa', 'interview', 'offer', 'rejected'].includes(a.stage)
+  );
+  const replyRate =
+    sentApps.length > 0 ? Math.round((repliedApps.length / sentApps.length) * 100) : 0;
+  const prsMerged = Object.values(db.logs.prs || {}).filter(
+    (p) => p.status === 'merged'
+  ).length;
+  const devHours = (
+    Object.values(db.logs.development || {}).reduce((s, d) => s + d.minutes, 0) / 60
+  ).toFixed(1);
 
   return (
     <div className="space-y-6">
-      <header className="pb-4 border-b border-[var(--rule)]">
-        <h1 className="font-display text-2xl sm:text-3xl font-bold">Progress</h1>
-        <p className="text-sm text-[var(--ink-muted)] mt-1">
-          Original target, current target, and actuals. Every chart states one conclusion.
-        </p>
+      <header className="pb-4 border-b border-[var(--border)] flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h1 className="text-[24px] font-semibold tracking-tight">Progress</h1>
+          <p className="text-[13px] text-[var(--text-muted)]">
+            {running?.label} · {streak.current}d streak (longest {streak.longest}d) · {totalHours}h logged
+          </p>
+        </div>
+        {forecast && (
+          <div className="text-[13px] text-[var(--text-muted)] tabular">
+            14d pace: <strong className="text-[var(--text)]">{forecast.pacePerDay}/day</strong>
+            {forecast.projectedDate && ` · Next halt ${forecast.projectedDate}`}
+          </div>
+        )}
       </header>
 
-      {/* Forecast & Recovery */}
-      {forecast && running && (
-        <section className="border border-[var(--rule)] bg-[var(--surface)] rounded-[var(--radius-sm)] p-4 space-y-3">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="font-display text-base font-bold">14-day pace & milestone forecast</h2>
-            <span className="text-xs font-semibold tabular text-[var(--route-blue)]">
-              {forecast.pacePerDay} problems/day (last 14d)
-            </span>
+      {/* Recovery Options if behind */}
+      {recovery.length > 0 && (
+        <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-2">
+          <div className="text-[15px] font-medium text-[var(--status-red)]">
+            Recovery options ({Math.abs(running!.deltaProblems)} problems behind)
           </div>
-          <p className="text-sm text-[var(--ink)]">
-            Next halt: <strong>{forecast.nextMilestoneLabel}</strong> ({forecast.targetProblems} DSA).{' '}
-            {forecast.projectedDate
-              ? `At your current 14-day pace, you reach it on ${forecast.projectedDate}.`
-              : 'Log solved problems to project your arrival date.'}
-          </p>
-
-          {recovery.length > 0 && (
-            <div className="pt-2 border-t border-[var(--rule)] space-y-2">
-              <div className="text-xs font-semibold text-[var(--late)]">
-                Recovery options ({Math.abs(running.deltaProblems)} problems behind):
+          <div className="grid sm:grid-cols-3 gap-3 text-[13px]">
+            {recovery.map((opt) => (
+              <div
+                key={opt.id}
+                className="p-3 border border-[var(--border)] bg-[var(--bg)] rounded-[var(--radius)]"
+              >
+                <div className="font-medium">{opt.title}</div>
+                <div className="text-[var(--text-muted)] mt-0.5">{opt.description}</div>
               </div>
-              <div className="grid sm:grid-cols-3 gap-2">
-                {recovery.map((opt) => (
-                  <div
-                    key={opt.id}
-                    className="p-2.5 border border-[var(--rule)] bg-[var(--paper)] rounded-[var(--radius-sm)] text-xs"
-                  >
-                    <div className="font-semibold">{opt.title}</div>
-                    <div className="text-[var(--ink-muted)] mt-0.5">{opt.description}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+            ))}
+          </div>
         </section>
       )}
 
-      {/* DSA Original vs Current vs Actual SVG Chart */}
-      <section className="border border-[var(--rule)] bg-[var(--surface)] rounded-[var(--radius-sm)] p-4 space-y-2">
+      {/* DSA Trajectory */}
+      <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-2">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="font-display text-base font-bold">DSA cumulative trajectory</h2>
-          <div className="flex items-center gap-3 text-xs text-[var(--ink-muted)]">
-            <span>Dashed: Original</span>
-            <span className="text-[var(--route-blue)]">Blue: Current target</span>
-            <span className="text-[var(--on-time)]">Green: Actual</span>
-          </div>
+          <h2 className="text-[18px] font-semibold">DSA trajectory (450 target)</h2>
+          <span className="text-[13px] text-[var(--text-muted)] tabular">
+            {running?.actualSolved ?? 0} solved · {hintFree.sharePct}% without hint
+          </span>
         </div>
-        <p className="text-xs text-[var(--ink-muted)]">
-          Conclusion: You have solved {running?.actualSolved ?? 0} of 450 unique problems ({hintFree.sharePct}% without hint).
+        <p className="text-[13px] text-[var(--text-muted)]">
+          Dashed: original plan · Blue: current target · Green: actual unique problems.
         </p>
-        <div className="overflow-x-auto">
-          <svg
-            viewBox={`0 0 ${chartW} ${chartH}`}
-            className="w-full max-w-[640px] h-auto"
-            role="img"
-            aria-label="DSA cumulative trajectory chart"
-          >
-            {[0, 150, 300, 450].map((tick) => (
-              <g key={tick}>
-                <line
-                  x1={32}
-                  x2={chartW - 12}
-                  y1={toY(tick)}
-                  y2={toY(tick)}
-                  stroke="var(--rule)"
-                  strokeWidth={1}
-                />
-                <text
-                  x={28}
-                  y={toY(tick) + 3}
-                  textAnchor="end"
-                  fontSize={10}
-                  fill="var(--ink-muted)"
-                >
-                  {tick}
-                </text>
-              </g>
-            ))}
-            <path
-              d={pathFor((m) => m.base)}
-              fill="none"
-              stroke="var(--ink-muted)"
-              strokeWidth={1.5}
-              strokeDasharray="4 3"
-            />
-            <path
-              d={pathFor((m) => m.current)}
-              fill="none"
-              stroke="var(--route-blue)"
-              strokeWidth={2}
-            />
-            <path
-              d={pathFor((m) => m.actual)}
-              fill="none"
-              stroke="var(--on-time)"
-              strokeWidth={2.5}
-            />
-            {months.map((m, i) => (
-              <text
-                key={m.label}
-                x={toX(i)}
-                y={chartH - 6}
-                textAnchor="middle"
-                fontSize={10}
-                fill="var(--ink-muted)"
-              >
-                {m.label}
-              </text>
-            ))}
-          </svg>
+        <SimpleLineChart
+          labels={months.map((m) => m.label)}
+          series={[
+            { label: 'Original', color: 'var(--text-muted)', dashed: true, values: months.map((m) => m.base) },
+            { label: 'Current', color: 'var(--accent)', values: months.map((m) => m.current) },
+            { label: 'Actual', color: 'var(--status-green)', values: months.map((m) => m.actual) },
+          ]}
+          ariaLabel="DSA trajectory chart"
+        />
+      </section>
+
+      {/* Key Area Summary */}
+      <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] divide-y divide-[var(--border)] text-[13px]">
+        <div className="px-4 py-2.5 flex justify-between">
+          <span>SQL 50</span>
+          <strong className="tabular">{sqlDone} / 50</strong>
+        </div>
+        <div className="px-4 py-2.5 flex justify-between">
+          <span>Aptitude accuracy</span>
+          <strong className="tabular">{aptAttempted} Qs · {aptAcc}%</strong>
+        </div>
+        <div className="px-4 py-2.5 flex justify-between">
+          <span>Development & PRs</span>
+          <strong className="tabular">{devHours}h · {prsMerged} merged PRs</strong>
+        </div>
+        <div className="px-4 py-2.5 flex justify-between">
+          <span>Applications reply rate</span>
+          <strong className="tabular">{sentApps.length} sent · {replyRate}%</strong>
         </div>
       </section>
 
-      {/* Core Metrics Table (SQL, Aptitude, Applications, Hours) */}
-      <section className="border border-[var(--rule)] bg-[var(--surface)] rounded-[var(--radius-sm)] divide-y divide-[var(--rule)] text-sm">
-        <div className="px-4 py-3 flex flex-wrap justify-between gap-2">
-          <div>
-            <strong>SQL 50</strong>
-            <div className="text-xs text-[var(--ink-muted)]">
-              Conclusion: {sqlDone}/50 completed ({50 - sqlDone} remaining by Apr).
-            </div>
-          </div>
-          <span className="font-display font-bold tabular">{sqlDone} / 50</span>
-        </div>
-        <div className="px-4 py-3 flex flex-wrap justify-between gap-2">
-          <div>
-            <strong>Aptitude</strong>
-            <div className="text-xs text-[var(--ink-muted)]">
-              Conclusion: {aptAttempted} questions logged at {aptAcc}% accuracy (target 80%+).
-            </div>
-          </div>
-          <span className="font-display font-bold tabular">
-            {aptAttempted} Qs · {aptAcc}%
-          </span>
-        </div>
-        <div className="px-4 py-3 flex flex-wrap justify-between gap-2">
-          <div>
-            <strong>Applications</strong>
-            <div className="text-xs text-[var(--ink-muted)]">
-              Conclusion: {sentApps.length} sent with {replyRate}% reply rate ({repliedApps.length} replies).
-            </div>
-          </div>
-          <span className="font-display font-bold tabular">
-            {sentApps.length} sent · {replyRate}%
-          </span>
-        </div>
-        <div className="px-4 py-3 flex flex-wrap justify-between gap-2">
-          <div>
-            <strong>Study hours logged</strong>
-            <div className="text-xs text-[var(--ink-muted)]">
-              Conclusion: {totalHours} hours recorded across DSA and study sessions.
-            </div>
-          </div>
-          <span className="font-display font-bold tabular">{totalHours}h</span>
-        </div>
-      </section>
-
-      {/* 12-week Study Heatmap */}
-      <section className="border border-[var(--rule)] bg-[var(--surface)] rounded-[var(--radius-sm)] p-4 space-y-2">
-        <h2 className="font-display text-base font-bold">12-week study heatmap</h2>
-        <p className="text-xs text-[var(--ink-muted)]">
-          Conclusion: {heatmapDays.filter((d) => d.mins > 0).length} active days in the last 84 days.
-        </p>
-        <div className="grid grid-cols-12 sm:grid-cols-[repeat(28,minmax(0,1fr))] gap-1">
-          {heatmapDays.map((d) => {
-            const bg =
-              d.mins === 0
-                ? 'bg-[var(--surface-alt)]'
-                : d.mins < 45
-                  ? 'bg-[var(--route-blue-bg)]'
-                  : 'bg-[var(--on-time)]';
-            return (
+      {/* Heatmap & Weekly Velocity */}
+      <div className="grid sm:grid-cols-2 gap-4">
+        <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-2">
+          <h2 className="text-[15px] font-semibold">12-week study heatmap</h2>
+          <p className="text-[13px] text-[var(--text-muted)]">
+            {heatmapDays.filter((d) => d.mins > 0).length} active days in the last 84 days.
+          </p>
+          <div className="grid grid-cols-12 gap-1">
+            {heatmapDays.map((d) => (
               <div
                 key={d.date}
-                title={`${d.date}: ${d.mins} min`}
-                className={`h-3.5 rounded-[2px] border border-[var(--rule)] ${bg}`}
+                title={`${d.date}: ${d.mins}m`}
+                className={`h-3.5 rounded-[2px] border border-[var(--border)] ${
+                  d.mins === 0
+                    ? 'bg-[var(--surface-subtle)]'
+                    : d.mins < 45
+                      ? 'bg-[var(--accent-subtle)]'
+                      : 'bg-[var(--status-green)]'
+                }`}
               />
+            ))}
+          </div>
+        </section>
+
+        <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-2">
+          <h2 className="text-[15px] font-semibold">Weekly study minutes (8 weeks)</h2>
+          <SimpleBarChart items={weeklyBars} />
+        </section>
+      </div>
+
+      {/* Curriculum Status Mix */}
+      <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-2">
+        <h2 className="text-[15px] font-semibold">
+          Curriculum status mix ({statusMix.total} problems)
+        </h2>
+        <div className="space-y-1.5 text-[13px]">
+          {db.settings.statuses.map((st) => {
+            const c = statusMix.counts[st] || 0;
+            const pct = statusMix.total ? Math.round((c / statusMix.total) * 100) : 0;
+            return (
+              <div key={st} className="grid grid-cols-[130px_1fr_48px] items-center gap-3">
+                <span className="truncate">{st}</span>
+                <div className="h-2 bg-[var(--surface-subtle)] rounded-full overflow-hidden">
+                  <div className="h-full bg-[var(--accent)]" style={{ width: `${pct}%` }} />
+                </div>
+                <span className="text-right text-[var(--text-muted)] tabular">{c}</span>
+              </div>
             );
           })}
         </div>
       </section>
 
-      {/* Mocks & Recordings */}
-      <div className="grid sm:grid-cols-2 gap-4">
-        <section className="border border-[var(--rule)] bg-[var(--surface)] rounded-[var(--radius-sm)] p-4 space-y-2">
-          <h2 className="font-display text-base font-bold">Mock scores</h2>
-          <p className="text-xs text-[var(--ink-muted)]">
-            Conclusion:{' '}
-            {mocks.length > 0
-              ? `Latest mock scored ${mocks[mocks.length - 1]!.scorePct}% (${mocks.length} total).`
-              : 'No mocks logged yet; first mock is scheduled at end of Feb.'}
-          </p>
-          <div className="divide-y divide-[var(--rule)] text-xs tabular">
-            {mocks.slice(-5).map((m) => (
-              <div key={m.id} className="py-1.5 flex justify-between">
-                <span>
-                  {m.date} · {m.kind}
-                </span>
-                <strong>{m.scorePct}%</strong>
-              </div>
-            ))}
-          </div>
-        </section>
+      {/* Week-by-week Journey */}
+      <section className="space-y-2">
+        <h2 className="text-[18px] font-semibold">Week-by-week journey</h2>
+        <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] divide-y divide-[var(--border)]">
+          {effectivePlan.weeks.map((w) => {
+            const isOpen = openWeek === w.week;
+            let actualSolved = 0;
+            for (const s of summaries.values()) {
+              if (s.firstSolvedDate && s.firstSolvedDate <= w.end) actualSolved++;
+            }
+            let planned = 0;
+            let done = 0;
+            if (isOpen) {
+              let cur = w.start;
+              while (cur <= w.end) {
+                const sched = buildDaySchedule(cur, effectivePlan, db.sessions, db.daily, semantics, {
+                  includeBacklog: false,
+                });
+                planned += sched.tasks.length;
+                for (const t of sched.tasks) {
+                  if (isTaskCompleted(t, db.daily[cur])) done++;
+                }
+                cur = addDaysIST(cur, 1);
+              }
+            }
 
-        <section className="border border-[var(--rule)] bg-[var(--surface)] rounded-[var(--radius-sm)] p-4 space-y-2">
-          <h2 className="font-display text-base font-bold">Speaking & filler-word pace</h2>
-          <p className="text-xs text-[var(--ink-muted)]">
-            Conclusion:{' '}
-            {recordings.length > 0
-              ? `Latest clip at ${recordings[recordings.length - 1]!.recording?.wpm} WPM. Compare against your Jan 1 baseline.`
-              : 'No speaking clips logged yet; record 10 min/day on Today.'}
-          </p>
-          <div className="divide-y divide-[var(--rule)] text-xs tabular">
-            {recordings.slice(-5).map((r) => (
-              <div key={r.date} className="py-1.5 flex justify-between">
-                <span>{r.date}</span>
-                <span>
-                  <strong>{r.recording?.wpm} WPM</strong>
-                  {r.recording?.oneFix ? ` · ${r.recording.oneFix}` : ''}
-                </span>
+            return (
+              <div key={w.week}>
+                <button
+                  type="button"
+                  onClick={() => setOpenWeek(isOpen ? null : w.week)}
+                  className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-left text-[13px] hover:bg-[var(--surface-subtle)]"
+                >
+                  <span className="flex items-center gap-2 font-medium">
+                    {isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                    <span>Week {w.week}</span>
+                    <span className="text-[var(--text-muted)] tabular">
+                      {w.start} – {w.end}
+                    </span>
+                  </span>
+                  <span className="text-[var(--text-muted)] tabular">
+                    {actualSolved} / {w.dsaSolvedTotal} DSA
+                  </span>
+                </button>
+                {isOpen && (
+                  <div className="px-10 pb-3 pt-1 text-[13px] text-[var(--text-muted)] space-y-1">
+                    <div>
+                      Topic: <strong className="text-[var(--text)]">{w.dsaTopic}</strong> · Tasks:{' '}
+                      <strong className="text-[var(--text)] tabular">{done}/{planned}</strong>
+                    </div>
+                    <div>Dev: {w.development} · Core CS: {w.coreCs}</div>
+                    <div>Aptitude: {w.aptitudeTopic} ({w.aptitudeQuestions} Qs) · SQL target: {w.sqlTotal}</div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Past Sunday Reviews */}
+      {pastReviews.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="text-[18px] font-semibold">Past weekly reviews</h2>
+          <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] divide-y divide-[var(--border)] text-[13px]">
+            {pastReviews.map((r) => (
+              <div key={r.id} className="p-4 space-y-1">
+                <div className="font-medium">
+                  Week {r.weekNumber} · <span className="text-[var(--text-muted)] tabular">{r.date}</span>
+                </div>
+                <div>Worked: {r.workedWell}</div>
+                <div>Slowed down: {r.slowedDown}</div>
+                <div>Next focus: {r.nextWeekFocus}</div>
               </div>
             ))}
           </div>
         </section>
-      </div>
+      )}
     </div>
   );
 }
