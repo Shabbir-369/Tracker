@@ -9,6 +9,7 @@ import { todayIST, toISTDateKey } from '../engine/dates';
 import {
   extractSlug,
   indexCurriculumBySlug,
+  isCountedSolved,
   PLACEMENT_PLAN_SOURCE,
   PLACEMENT_PLAN_SUBTOPIC_ID,
   PLACEMENT_PLAN_TOPIC_ID,
@@ -346,9 +347,12 @@ export function applySaveLog(
       ] = derived;
     }
 
+    if (input.taskId && isCountedSolved(input.status, nextDb.settings.statusSemantics)) {
+      markTaskDone(dateKey, input.taskId, Math.round(durationSeconds / 60));
+    }
+
     undo.sessionId = sessionId;
     undo.problemId = problemId;
-    void dateKey;
   } else if (input.kind === 'study') {
     const startedAt = input.startedAt ?? nowMs;
     const sessionId = makeId('sess');

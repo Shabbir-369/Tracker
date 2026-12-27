@@ -744,7 +744,7 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
                           <X className="w-3.5 h-3.5" />
                         </Button>
                       </>
-                    ) : isSkipped || (!isDsaTask && isDone) ? (
+                    ) : isSkipped || ((!isDsaTask || (!task.derivedDone && entry?.status === 'done')) && isDone) ? (
                       <Button
                         size="sm"
                         variant="ghost"

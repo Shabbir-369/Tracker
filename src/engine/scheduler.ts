@@ -5,7 +5,7 @@ import type {
   PlanSeed,
   WeekTarget,
 } from '../types/plan';
-import type { DailyLog } from '../types/logs';
+import type { CustomTodoItem, DailyLog } from '../types/logs';
 import type { SessionRecord, StatusSemantic } from '../types/tracker';
 import {
   addDaysIST,
@@ -204,9 +204,77 @@ export function isTaskCompleted(
   const entry = dayLog?.tasks?.[task.id];
   if (entry?.status === 'skipped' || entry?.status === 'dropped') return false;
   if (task.area === 'dsa_new' || task.area === 'dsa_resolve') {
-    return !!task.derivedDone;
+    if (task.derivedDone) return true;
+    // Multi-problem plan tasks must reach targetCount before marking done;
+    // single-target / custom / split-week / restart tasks can also complete via entry.status === 'done'.
+    if ((task.targetCount ?? 1) > 1 && !task.isCustom) {
+      return false;
+    }
+    return entry?.status === 'done';
   }
   return entry?.status === 'done';
+}
+
+function buildCustomTodosForDay(
+  customTodos: CustomTodoItem[] | undefined,
+  dayLog: DailyLog | undefined,
+  activity: { newSolvedCount: number; resolveCount: number }
+): ScheduledTask[] {
+  const items = customTodos || [];
+  let explicitNewDone = 0;
+  let explicitResolveDone = 0;
+  for (const ct of items) {
+    const status = dayLog?.tasks?.[ct.id]?.status;
+    if (status === 'done') {
+      if (ct.area === 'dsa_new') explicitNewDone++;
+      if (ct.area === 'dsa_resolve') explicitResolveDone++;
+    }
+  }
+  let remainingNewPool = Math.max(0, activity.newSolvedCount - explicitNewDone);
+  let remainingResolvePool = Math.max(0, activity.resolveCount - explicitResolveDone);
+
+  return items.map((ct) => {
+    const area = (ct.area as TaskArea) || 'setup';
+    const entry = dayLog?.tasks?.[ct.id];
+    const isDsa = area === 'dsa_new' || area === 'dsa_resolve';
+    const skipped = entry?.status === 'skipped' || entry?.status === 'dropped';
+    let derivedDone: boolean | undefined;
+    let completedCount: number | undefined;
+
+    if (isDsa) {
+      if (entry?.status === 'done') {
+        derivedDone = true;
+        completedCount = 1;
+      } else if (!skipped) {
+        if (area === 'dsa_new' && remainingNewPool > 0) {
+          remainingNewPool--;
+          derivedDone = true;
+          completedCount = 1;
+        } else if (area === 'dsa_resolve' && remainingResolvePool > 0) {
+          remainingResolvePool--;
+          derivedDone = true;
+          completedCount = 1;
+        } else {
+          derivedDone = false;
+          completedCount = 0;
+        }
+      } else {
+        derivedDone = false;
+        completedCount = 0;
+      }
+    }
+
+    return {
+      id: ct.id,
+      area,
+      title: ct.title,
+      detail: ct.isCustom ? 'Personal todo' : 'Added from week',
+      estimateMinutes: ct.estimateMinutes,
+      priority: 10,
+      isCustom: ct.isCustom,
+      ...(isDsa ? { targetCount: 1, completedCount, derivedDone } : {}),
+    };
+  });
 }
 
 export function buildDaySchedule(
@@ -218,15 +286,12 @@ export function buildDaySchedule(
   options: { includeBacklog?: boolean } = {}
 ): DaySchedule {
   if (!plan) {
-    const customTodos = (dailyLogs[dateKey]?.customTodos || []).map((ct) => ({
-      id: ct.id,
-      area: (ct.area || 'setup') as TaskArea,
-      title: ct.title,
-      detail: ct.isCustom ? 'Personal todo' : 'Added from week',
-      estimateMinutes: ct.estimateMinutes,
-      priority: 10,
-      isCustom: ct.isCustom,
-    }));
+    const preActivity = countDsaActivityOnDate(dateKey, sessions, semantics);
+    const customTodos = buildCustomTodosForDay(
+      dailyLogs[dateKey]?.customTodos,
+      dailyLogs[dateKey],
+      preActivity
+    );
     return {
       date: dateKey,
       mode: 'pre_start',
@@ -513,7 +578,27 @@ export function buildDaySchedule(
         if (entry?.status === 'skipped' || entry?.status === 'dropped') continue;
         if (entry?.status === 'rescheduled') {
           if (entry.rescheduledTo === dateKey) {
-            tasks.push({ ...t, id: `${t.id}_resched`, priority: 2 });
+            if (t.area === 'dsa_new' || t.area === 'dsa_resolve') {
+              const targetCount = t.targetCount ?? Math.max(1, t.problems?.length || 1);
+              const completedCount =
+                t.area === 'dsa_new' ? activity.newSolvedCount : activity.resolveCount;
+              const derivedDone = completedCount >= targetCount;
+              const updatedTitle = t.title.replace(
+                /\(\d+\s+of\s+\d+\)/,
+                `(${Math.min(completedCount, targetCount)} of ${targetCount})`
+              );
+              tasks.push({
+                ...t,
+                id: `${t.id}_resched`,
+                title: updatedTitle,
+                priority: 2,
+                targetCount,
+                completedCount,
+                derivedDone,
+              });
+            } else {
+              tasks.push({ ...t, id: `${t.id}_resched`, priority: 2 });
+            }
           }
           continue;
         }
@@ -532,17 +617,12 @@ export function buildDaySchedule(
   const removedSet = new Set(dayOverride?.removedTaskIds || []);
   let finalTasks: ScheduledTask[] = tasks.filter((t) => !removedSet.has(t.id));
 
-  for (const ct of dayOverride?.customTodos || []) {
-    if (removedSet.has(ct.id)) continue;
-    finalTasks.push({
-      id: ct.id,
-      area: (ct.area as TaskArea) || 'setup',
-      title: ct.title,
-      estimateMinutes: ct.estimateMinutes,
-      priority: 10,
-      isCustom: ct.isCustom,
-    });
-  }
+  const customItems = buildCustomTodosForDay(
+    (dayOverride?.customTodos || []).filter((ct) => !removedSet.has(ct.id)),
+    dayOverride,
+    activity
+  );
+  finalTasks.push(...customItems);
 
   if (dayOverride?.taskOrder && dayOverride.taskOrder.length > 0) {
     const orderIdx = new Map(dayOverride.taskOrder.map((id, i) => [id, i]));
