@@ -10,6 +10,7 @@ import {
   Trash2,
   RotateCcw,
   RefreshCw,
+  MoreVertical,
 } from 'lucide-react';
 import { useTracker } from '../data/repository';
 import { toISTDateKey } from '../engine/dates';
@@ -47,6 +48,7 @@ export function DsaPage({ onOpenLogSheet }: DsaPageProps) {
   const [expandedTopics, setExpandedTopics] = useState<Set<string>>(new Set());
   const [expandedSubs, setExpandedSubs] = useState<Set<string>>(new Set());
   const [syncingA2Z, setSyncingA2Z] = useState(false);
+  const [openProblemMenuId, setOpenProblemMenuId] = useState<string | null>(null);
 
   // Curriculum node editor sheet
   const [nodeModal, setNodeModal] = useState<{
@@ -500,86 +502,96 @@ export function DsaPage({ onOpenLogSheet }: DsaPageProps) {
                                           ? 'text-[var(--status-red)]'
                                           : 'text-[var(--text-muted)]';
 
+                                    const startProblemTimer = () =>
+                                      void startTimer({
+                                        type: 'problem',
+                                        topicId: t.id,
+                                        subtopicId: s.id,
+                                        problemId: p.id,
+                                        topicName: t.name,
+                                        subtopicName: s.name,
+                                        problemName: p.name,
+                                        link: p.link,
+                                        estimateMinutes: 25,
+                                      }).catch((err) =>
+                                        showToast(
+                                          err instanceof Error
+                                            ? err.message
+                                            : 'Timer already running',
+                                          { tone: 'error' }
+                                        )
+                                      );
+
+                                    const logThisProblem = () =>
+                                      onOpenLogSheet({
+                                        kind: 'dsa',
+                                        problemId: p.id,
+                                        problemName: p.name,
+                                        topicId: t.id,
+                                        subtopicId: s.id,
+                                        url: p.link,
+                                      });
+
+                                    const editThisProblem = () =>
+                                      openNodeEditor('problem', {
+                                        tid: t.id,
+                                        sid: s.id,
+                                        pid: p.id,
+                                      });
+
+                                    const deleteThisProblem = () =>
+                                      void handleDeleteNode(
+                                        'problem',
+                                        { tid: t.id, sid: s.id, pid: p.id },
+                                        p.name
+                                      );
+
                                     return (
                                       <div
                                         key={p.id}
-                                        className="pl-12 pr-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[13px]"
+                                        className="pl-6 sm:pl-12 pr-3 sm:pr-4 py-2.5 flex items-start sm:items-center justify-between gap-2 text-[13px]"
                                       >
-                                        <div className="flex items-center gap-2 min-w-0 flex-1">
-                                          <span className="font-medium truncate">
+                                        <div className="min-w-0 flex-1 space-y-1 sm:space-y-0 sm:flex sm:items-center sm:gap-2">
+                                          <span className="font-medium block sm:inline break-words sm:truncate">
                                             {p.name}
                                           </span>
-                                          <span className="text-[var(--text-muted)]">
-                                            {p.difficulty}
-                                          </span>
-                                          <span className={`font-medium ${statusColor}`}>
-                                            {st}
-                                          </span>
-                                          {p.link && (
-                                            <a
-                                              href={p.link}
-                                              target="_blank"
-                                              rel="noopener noreferrer"
-                                              className="text-[var(--accent)] hover:underline inline-flex items-center"
-                                              aria-label={`Open ${p.name}`}
-                                            >
-                                              <ExternalLink className="w-3.5 h-3.5" />
-                                            </a>
-                                          )}
+                                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                            <span className="text-[var(--text-muted)]">
+                                              {p.difficulty}
+                                            </span>
+                                            <span className={`font-medium ${statusColor}`}>
+                                              {st}
+                                            </span>
+                                            {p.link && (
+                                              <a
+                                                href={p.link}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="text-[var(--accent)] hover:underline inline-flex items-center"
+                                                aria-label={`Open ${p.name}`}
+                                              >
+                                                <ExternalLink className="w-3.5 h-3.5" />
+                                              </a>
+                                            )}
+                                          </div>
                                         </div>
-                                        <div className="flex items-center gap-1">
+
+                                        <div className="hidden sm:flex items-center gap-1 shrink-0">
                                           <Button
                                             size="sm"
                                             variant="ghost"
-                                            onClick={() =>
-                                              void startTimer({
-                                                type: 'problem',
-                                                topicId: t.id,
-                                                subtopicId: s.id,
-                                                problemId: p.id,
-                                                topicName: t.name,
-                                                subtopicName: s.name,
-                                                problemName: p.name,
-                                                link: p.link,
-                                                estimateMinutes: 25,
-                                              }).catch((err) =>
-                                                showToast(
-                                                  err instanceof Error
-                                                    ? err.message
-                                                    : 'Timer already running',
-                                                  { tone: 'error' }
-                                                )
-                                              )
-                                            }
+                                            onClick={startProblemTimer}
                                             title="Start timer"
                                           >
                                             <Play className="w-3.5 h-3.5" />
                                           </Button>
-                                          <Button
-                                            size="sm"
-                                            onClick={() =>
-                                              onOpenLogSheet({
-                                                kind: 'dsa',
-                                                problemId: p.id,
-                                                problemName: p.name,
-                                                topicId: t.id,
-                                                subtopicId: s.id,
-                                                url: p.link,
-                                              })
-                                            }
-                                          >
+                                          <Button size="sm" onClick={logThisProblem}>
                                             Log
                                           </Button>
                                           <Button
                                             size="sm"
                                             variant="ghost"
-                                            onClick={() =>
-                                              openNodeEditor('problem', {
-                                                tid: t.id,
-                                                sid: s.id,
-                                                pid: p.id,
-                                              })
-                                            }
+                                            onClick={editThisProblem}
                                             title="Edit problem"
                                           >
                                             <Edit2 className="w-3.5 h-3.5" />
@@ -587,17 +599,74 @@ export function DsaPage({ onOpenLogSheet }: DsaPageProps) {
                                           <Button
                                             size="sm"
                                             variant="ghost"
-                                            onClick={() =>
-                                              void handleDeleteNode(
-                                                'problem',
-                                                { tid: t.id, sid: s.id, pid: p.id },
-                                                p.name
-                                              )
-                                            }
+                                            onClick={deleteThisProblem}
                                             title="Delete problem"
                                           >
                                             <Trash2 className="w-3.5 h-3.5" />
                                           </Button>
+                                        </div>
+
+                                        <div className="relative sm:hidden shrink-0">
+                                          <Button
+                                            size="sm"
+                                            variant="ghost"
+                                            aria-label={`Actions for ${p.name}`}
+                                            aria-expanded={openProblemMenuId === p.id}
+                                            onClick={() =>
+                                              setOpenProblemMenuId(
+                                                openProblemMenuId === p.id ? null : p.id
+                                              )
+                                            }
+                                          >
+                                            <MoreVertical className="w-4 h-4" />
+                                          </Button>
+                                          {openProblemMenuId === p.id && (
+                                            <div
+                                              role="menu"
+                                              className="absolute right-0 top-full mt-1 z-20 w-40 border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] shadow-lg py-1"
+                                            >
+                                              <button
+                                                type="button"
+                                                className="w-full text-left px-3 py-1.5 text-[13px] hover:bg-[var(--surface-subtle)] flex items-center gap-2"
+                                                onClick={() => {
+                                                  setOpenProblemMenuId(null);
+                                                  startProblemTimer();
+                                                }}
+                                              >
+                                                <Play className="w-3.5 h-3.5" /> Start timer
+                                              </button>
+                                              <button
+                                                type="button"
+                                                className="w-full text-left px-3 py-1.5 text-[13px] hover:bg-[var(--surface-subtle)]"
+                                                onClick={() => {
+                                                  setOpenProblemMenuId(null);
+                                                  logThisProblem();
+                                                }}
+                                              >
+                                                Log problem
+                                              </button>
+                                              <button
+                                                type="button"
+                                                className="w-full text-left px-3 py-1.5 text-[13px] hover:bg-[var(--surface-subtle)] flex items-center gap-2"
+                                                onClick={() => {
+                                                  setOpenProblemMenuId(null);
+                                                  editThisProblem();
+                                                }}
+                                              >
+                                                <Edit2 className="w-3.5 h-3.5" /> Edit problem
+                                              </button>
+                                              <button
+                                                type="button"
+                                                className="w-full text-left px-3 py-1.5 text-[13px] text-[var(--status-red)] hover:bg-[var(--surface-subtle)] flex items-center gap-2"
+                                                onClick={() => {
+                                                  setOpenProblemMenuId(null);
+                                                  deleteThisProblem();
+                                                }}
+                                              >
+                                                <Trash2 className="w-3.5 h-3.5" /> Delete problem
+                                              </button>
+                                            </div>
+                                          )}
                                         </div>
                                       </div>
                                     );

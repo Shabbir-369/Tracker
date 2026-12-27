@@ -223,4 +223,63 @@ test.describe('Phase B broken controls', () => {
       'Timed re-solves'
     );
   });
+
+  test('B7: at 380px DSA rows show full titles with action menu and Applications stack without overflow', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 380, height: 844 });
+
+    // 1. Seed a DSA problem and check full title + action menu at 380px
+    await page.goto('/dsa');
+    await page.getByRole('button', { name: 'Topic', exact: true }).click();
+    await page.locator('form input').first().fill('Arrays');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText('Arrays')).toBeVisible();
+
+    await page.getByTitle('Add sub-topic').first().click();
+    await page.locator('form input').first().fill('Easy');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByRole('button', { name: 'Expand all' }).click();
+
+    await page.getByTitle('Add problem').first().click();
+    await page.locator('form input').first().fill('Longest Substring Without Repeating Characters');
+    await page.getByRole('button', { name: 'Save' }).click();
+
+    const titleEl = page.getByText('Longest Substring Without Repeating Characters', { exact: true });
+    await expect(titleEl).toBeVisible();
+    const titleMetrics = await titleEl.evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      scrollWidthPage: document.documentElement.scrollWidth,
+    }));
+    expect(titleMetrics.scrollWidth).toBeLessThanOrEqual(titleMetrics.clientWidth + 1);
+    expect(titleMetrics.scrollWidthPage).toBeLessThanOrEqual(380);
+
+    // Action menu button should open actions cleanly
+    const menuBtn = page.getByRole('button', {
+      name: 'Actions for Longest Substring Without Repeating Characters',
+    });
+    await expect(menuBtn).toBeVisible();
+    await menuBtn.click();
+    await expect(page.getByRole('button', { name: 'Edit problem' })).toBeVisible();
+
+    // 2. Applications stacked rows fit inside 380px without table overflow
+    await page.goto('/applications');
+    await page.getByRole('button', { name: 'Add application' }).click();
+    await page.locator('form input').first().fill('Razorpay');
+    await page.locator('form input').nth(1).fill('Backend Intern');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText('Razorpay').first()).toBeVisible();
+
+    const appLayout = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+    }));
+    expect(appLayout.scrollWidth).toBeLessThanOrEqual(380);
+
+    const editBtn = page.getByRole('button', { name: 'Edit application' }).first();
+    await expect(editBtn).toBeVisible();
+    const box = await editBtn.boundingBox();
+    expect(box).not.toBeNull();
+    expect((box?.x || 0) + (box?.width || 0)).toBeLessThanOrEqual(380);
+  });
 });

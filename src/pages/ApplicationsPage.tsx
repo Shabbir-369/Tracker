@@ -214,8 +214,8 @@ ${senderName}`;
         />
       ) : (
         <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] overflow-x-auto">
-          <table className="w-full text-left border-collapse text-[13px]">
-            <thead>
+          <table className="block md:table w-full text-left border-collapse text-[13px]">
+            <thead className="hidden md:table-header-group">
               <tr className="border-b border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-muted)]">
                 <th className="py-2.5 px-3 font-medium">Company</th>
                 <th className="py-2.5 px-3 font-medium">Role</th>
@@ -225,13 +225,22 @@ ${senderName}`;
                 <th className="py-2.5 px-3"></th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[var(--border)]">
+            <tbody className="block md:table-row-group divide-y divide-[var(--border)]">
               {filteredApps.map((a) => (
-                <tr key={a.id} className="hover:bg-[var(--surface-subtle)]">
-                  <td className="py-2.5 px-3 font-medium">{a.company}</td>
-                  <td className="py-2.5 px-3">{a.role}</td>
-                  <td className="py-2.5 px-3 tabular text-[var(--text-muted)]">{a.tier}</td>
-                  <td className="py-2.5 px-3">
+                <tr
+                  key={a.id}
+                  className="grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1.5 p-3 md:table-row md:p-0 hover:bg-[var(--surface-subtle)]"
+                >
+                  <td className="font-medium break-words md:py-2.5 md:px-3 md:order-none order-1">
+                    {a.company}
+                  </td>
+                  <td className="text-[var(--text-muted)] md:text-[var(--text)] col-span-2 md:py-2.5 md:px-3 md:order-none order-3 break-words">
+                    {a.role}
+                  </td>
+                  <td className="tabular text-[var(--text-muted)] md:py-2.5 md:px-3 md:order-none order-4">
+                    {a.tier.replace(/_/g, ' ')}
+                  </td>
+                  <td className="md:py-2.5 md:px-3 md:order-none order-5">
                     <Select
                       value={a.stage}
                       onChange={(e) =>
@@ -253,10 +262,10 @@ ${senderName}`;
                       ))}
                     </Select>
                   </td>
-                  <td className="py-2.5 px-3 tabular text-[var(--text-muted)]">
+                  <td className="tabular text-[var(--text-muted)] md:py-2.5 md:px-3 md:order-none order-6 justify-self-end md:text-left">
                     {a.appliedDate || '—'}
                   </td>
-                  <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                  <td className="md:py-2.5 md:px-3 text-right whitespace-nowrap md:order-none order-2 justify-self-end">
                     <Button
                       size="sm"
                       variant="ghost"
