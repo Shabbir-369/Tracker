@@ -49,6 +49,11 @@ import {
   removeOfflineMutation,
 } from './offlineQueue';
 import { applySaveLog, applyUndoLog, makeId, type LogInput, type UndoToken } from './saveLog';
+import {
+  buildCommitUpdate,
+  computeStateDigest,
+  reconstructStateAtCommit,
+} from './commits';
 
 const LOCAL_DB_KEY = 'placement_local_db_v1';
 const LOCAL_MIGRATED_FLAG = 'placement_local_migrated_uid_v1';
@@ -119,6 +124,7 @@ export interface TrackerContextValue {
   ) => Promise<void>;
   softDeleteSession: (sessionId: string) => Promise<void>;
   restoreSession: (sessionId: string) => Promise<void>;
+  restoreToCommit: (commitId: string) => Promise<void>;
   mergeDuplicateProblems: () => Promise<number>;
   importPlanSeed: (jsonText: string) => Promise<void>;
   restoreBackup: (jsonText: string) => Promise<void>;
@@ -333,6 +339,45 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     [clients, user]
   );
 
+  const commitMutation = useCallback(
+    async (
+      message: string,
+      patches: Record<string, unknown>,
+      opts: { forceSnapshot?: boolean; mutationId?: string } = {}
+    ) => {
+      const { nextDb, rtdbPatches } = buildCommitUpdate(db, message, patches, {
+        forceSnapshot: opts.forceSnapshot,
+      });
+      if (mode === 'local') {
+        saveLocalDb(nextDb);
+        setDb(nextDb);
+      } else {
+        setDb(nextDb);
+        await applyPatches(rtdbPatches, opts.mutationId);
+      }
+    },
+    [db, mode, applyPatches]
+  );
+
+  // Detect external edits (e.g. Firebase Console) or missing baseline snapshot
+  useEffect(() => {
+    if (authLoading) return;
+    if (mode === 'firebase' && !user) return;
+    const commitsCount = Object.keys(db.commits || {}).length;
+    const currentDigest = computeStateDigest(db);
+    const savedDigest = db.meta?.lastCommitDigest;
+
+    if (commitsCount === 0 && (Object.keys(db.sessions || {}).length > 0 || !!db.plan?.base)) {
+      void commitMutation('Baseline snapshot', {}, { forceSnapshot: true });
+    } else if (savedDigest && savedDigest !== currentDigest) {
+      void commitMutation(
+        'External edit detected (outside app UI)',
+        {},
+        { forceSnapshot: true }
+      );
+    }
+  }, [authLoading, mode, user, db.meta?.lastCommitDigest]);
+
   const signInWithGoogle = useCallback(async () => {
     if (!clients) return;
     try {
@@ -357,31 +402,27 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
 
   const saveLog = useCallback(
     async (input: LogInput): Promise<UndoToken> => {
-      const { nextDb, undo, patches } = applySaveLog(db, input);
-      if (mode === 'local') {
-        saveLocalDb(nextDb);
-        setDb(nextDb);
-      } else {
-        setDb(nextDb);
-        await applyPatches(patches, undo.sessionId || undo.logId);
-      }
+      const { undo, patches } = applySaveLog(db, input);
+      const label =
+        input.kind === 'dsa'
+          ? `Log DSA: ${input.problemName} (${input.status})`
+          : input.kind === 'task_status'
+            ? `Task ${input.taskId}: ${input.status}`
+            : `Log ${input.kind}`;
+      await commitMutation(label, patches, {
+        mutationId: undo.sessionId || undo.logId,
+      });
       return undo;
     },
-    [db, mode, applyPatches]
+    [db, commitMutation]
   );
 
   const undoLog = useCallback(
     async (undo: UndoToken) => {
-      const { nextDb, patches } = applyUndoLog(db, undo);
-      if (mode === 'local') {
-        saveLocalDb(nextDb);
-        setDb(nextDb);
-      } else {
-        setDb(nextDb);
-        await applyPatches(patches);
-      }
+      const { patches } = applyUndoLog(db, undo);
+      await commitMutation('Undo last log', patches);
     },
-    [db, mode, applyPatches]
+    [db, commitMutation]
   );
 
   const startTimer = useCallback<TrackerContextValue['startTimer']>(
@@ -484,29 +525,13 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         db.settings.statuses[0] || 'Not Touched'
       );
 
-      if (mode === 'local') {
-        commitLocal((prev) => ({
-          ...prev,
-          sessions: nextSessions,
-          curriculum: nextCurr,
-          history: {
-            ...(prev.history || {}),
-            [sessionId]: {
-              ...(prev.history?.[sessionId] || {}),
-              [revId]: revision,
-            },
-          },
-        }));
-      } else {
-        const patches: Record<string, unknown> = {
-          [`sessions/${sessionId}`]: updated,
-          [`history/${sessionId}/${revId}`]: revision,
-          curriculum: nextCurr,
-        };
-        await applyPatches(patches);
-      }
+      await commitMutation(`Edit session: ${existing.problemName || existing.label || sessionId}`, {
+        [`sessions/${sessionId}`]: updated,
+        [`history/${sessionId}/${revId}`]: revision,
+        curriculum: nextCurr,
+      });
     },
-    [db.sessions, db.curriculum, db.settings, mode, commitLocal, applyPatches]
+    [db.sessions, db.curriculum, db.settings, commitMutation]
   );
 
   const softDeleteSession = useCallback(
@@ -524,20 +549,12 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         db.settings.statusSemantics,
         db.settings.statuses[0] || 'Not Touched'
       );
-      if (mode === 'local') {
-        commitLocal((prev) => ({
-          ...prev,
-          sessions: nextSessions,
-          curriculum: nextCurr,
-        }));
-      } else {
-        await applyPatches({
-          [`sessions/${sessionId}/deletedAt`]: now,
-          curriculum: nextCurr,
-        });
-      }
+      await commitMutation(`Trash session: ${existing.problemName || existing.label || sessionId}`, {
+        [`sessions/${sessionId}/deletedAt`]: now,
+        curriculum: nextCurr,
+      });
     },
-    [db.sessions, db.curriculum, db.settings, mode, commitLocal, applyPatches]
+    [db.sessions, db.curriculum, db.settings, commitMutation]
   );
 
   const restoreSession = useCallback(
@@ -552,20 +569,36 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         db.settings.statusSemantics,
         db.settings.statuses[0] || 'Not Touched'
       );
-      if (mode === 'local') {
-        commitLocal((prev) => ({
-          ...prev,
-          sessions: nextSessions,
-          curriculum: nextCurr,
-        }));
-      } else {
-        await applyPatches({
-          [`sessions/${sessionId}/deletedAt`]: null,
-          curriculum: nextCurr,
-        });
-      }
+      await commitMutation(`Restore session: ${existing.problemName || existing.label || sessionId}`, {
+        [`sessions/${sessionId}/deletedAt`]: null,
+        curriculum: nextCurr,
+      });
     },
-    [db.sessions, db.curriculum, db.settings, mode, commitLocal, applyPatches]
+    [db.sessions, db.curriculum, db.settings, commitMutation]
+  );
+
+  const restoreToCommit = useCallback(
+    async (commitId: string) => {
+      const reconstructed = reconstructStateAtCommit(db.commits, commitId);
+      if (!reconstructed) {
+        throw new Error('Could not reconstruct state for that commit.');
+      }
+      const targetCommit = db.commits?.[commitId];
+      const patches: Record<string, unknown> = {
+        curriculum: reconstructed.curriculum ?? {},
+        sessions: reconstructed.sessions ?? {},
+        plan: reconstructed.plan ?? { base: null, changes: {} },
+        daily: reconstructed.daily ?? {},
+        logs: reconstructed.logs ?? {},
+        settings: reconstructed.settings ?? db.settings,
+      };
+      await commitMutation(
+        `Restore to #${targetCommit?.seq ?? '?'} (${targetCommit?.message ?? commitId})`,
+        patches,
+        { forceSnapshot: true }
+      );
+    },
+    [db.commits, db.settings, commitMutation]
   );
 
   const duplicateGroups = useMemo(
@@ -582,13 +615,12 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       db.settings.statusSemantics,
       db.settings.statuses[0] || 'Not Touched'
     );
-    if (mode === 'local') {
-      commitLocal((prev) => ({ ...prev, curriculum, sessions }));
-    } else {
-      await applyPatches({ curriculum, sessions });
-    }
+    await commitMutation(`Merge ${duplicateGroups.length} duplicate problem group(s)`, {
+      curriculum,
+      sessions,
+    });
     return duplicateGroups.length;
-  }, [duplicateGroups, db.curriculum, db.sessions, db.settings, mode, commitLocal, applyPatches]);
+  }, [duplicateGroups, db.curriculum, db.sessions, db.settings, commitMutation]);
 
   const importPlanSeed = useCallback(
     async (jsonText: string) => {
@@ -598,24 +630,14 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         parsed,
         db.settings.statuses[0] || 'Not Touched'
       );
-
-      if (mode === 'local') {
-        commitLocal((prev) => ({
-          ...prev,
-          schemaVersion: CURRENT_SCHEMA_VERSION,
-          plan: { ...prev.plan, base: parsed },
-          curriculum: updatedCurriculum || prev.curriculum,
-        }));
-      } else {
-        const patches: Record<string, unknown> = {
-          schemaVersion: CURRENT_SCHEMA_VERSION,
-          'plan/base': parsed,
-        };
-        if (updatedCurriculum) patches['curriculum'] = updatedCurriculum;
-        await applyPatches(patches);
-      }
+      const patches: Record<string, unknown> = {
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        'plan/base': parsed,
+      };
+      if (updatedCurriculum) patches['curriculum'] = updatedCurriculum;
+      await commitMutation('Import plan-seed.json', patches, { forceSnapshot: true });
     },
-    [mode, db.curriculum, db.settings.statuses, commitLocal, applyPatches]
+    [db.curriculum, db.settings.statuses, commitMutation]
   );
 
   const restoreBackup = useCallback(
@@ -630,14 +652,21 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         plan: { ...base.plan, ...(parsed.plan || {}) },
         logs: { ...base.logs, ...(parsed.logs || {}) },
       };
-      if (mode === 'local') {
-        saveLocalDb(merged);
-        setDb(merged);
-      } else if (clients && user) {
-        await set(ref(clients.db, `users/${user.uid}`), merged);
-      }
+      await commitMutation(
+        'Restore JSON backup',
+        {
+          schemaVersion: CURRENT_SCHEMA_VERSION,
+          curriculum: merged.curriculum,
+          sessions: merged.sessions,
+          plan: merged.plan,
+          daily: merged.daily,
+          logs: merged.logs,
+          settings: merged.settings,
+        },
+        { forceSnapshot: true }
+      );
     },
-    [mode, clients, user]
+    [commitMutation]
   );
 
   const syncOfficialA2Z = useCallback(async () => {
@@ -654,21 +683,13 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         syncedAt: Date.now(),
       },
     };
-    if (mode === 'local') {
-      commitLocal((prev) => ({
-        ...prev,
-        curriculum: res.curriculum,
-        meta: { ...prev.meta, ...meta },
-      }));
-    } else {
-      await applyPatches({
-        curriculum: res.curriculum,
-        'meta/curriculumInitialized': true,
-        'meta/curriculumSource': meta.curriculumSource,
-      });
-    }
+    await commitMutation(`Sync official A2Z (${res.totalProblems} problems)`, {
+      curriculum: res.curriculum,
+      'meta/curriculumInitialized': true,
+      'meta/curriculumSource': meta.curriculumSource,
+    });
     return { totalProblems: res.totalProblems, totalTopics: res.totalTopics };
-  }, [db.curriculum, db.settings.statuses, mode, commitLocal, applyPatches]);
+  }, [db.curriculum, db.settings.statuses, commitMutation]);
 
   const rebuildAllStatuses = useCallback(async () => {
     const nextCurr = rebuildLatestStatusesInCurriculum(
@@ -677,22 +698,17 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       db.settings.statusSemantics,
       db.settings.statuses[0] || 'Not Touched'
     );
-    if (mode === 'local') {
-      commitLocal((prev) => ({ ...prev, curriculum: nextCurr }));
-    } else {
-      await applyPatches({ curriculum: nextCurr });
-    }
-  }, [db.curriculum, db.sessions, db.settings, mode, commitLocal, applyPatches]);
+    await commitMutation('Rebuild latest statuses', { curriculum: nextCurr });
+  }, [db.curriculum, db.sessions, db.settings, commitMutation]);
 
   const applyCurriculumJson = useCallback(
     async (curr: CurriculumTree) => {
-      if (mode === 'local') {
-        commitLocal((prev) => ({ ...prev, curriculum: curr }));
-      } else {
-        await applyPatches({ curriculum: curr, 'meta/curriculumInitialized': true });
-      }
+      await commitMutation('Apply Curriculum JSON editor', {
+        curriculum: curr,
+        'meta/curriculumInitialized': true,
+      });
     },
-    [mode, commitLocal, applyPatches]
+    [commitMutation]
   );
 
   const saveCurriculumNode = useCallback<TrackerContextValue['saveCurriculumNode']>(
@@ -897,71 +913,38 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     async (change: Omit<PlanChange, 'id' | 'createdAt'>) => {
       const id = makeId('chg');
       const full: PlanChange = { ...change, id, createdAt: Date.now() };
-      if (mode === 'local') {
-        commitLocal((prev) => ({
-          ...prev,
-          plan: {
-            ...prev.plan,
-            changes: { ...prev.plan.changes, [id]: full },
-          },
-        }));
-      } else {
-        await applyPatches({ [`plan/changes/${id}`]: full });
-      }
+      await commitMutation(`Plan change: ${change.field}`, {
+        [`plan/changes/${id}`]: full,
+      });
     },
-    [mode, commitLocal, applyPatches]
+    [commitMutation]
   );
 
   const upsertLog = useCallback<TrackerContextValue['upsertLog']>(
     async (bucket, id, item) => {
-      if (mode === 'local') {
-        commitLocal((prev) => ({
-          ...prev,
-          logs: {
-            ...prev.logs,
-            [bucket]: {
-              ...(prev.logs[bucket] || {}),
-              [id]: item,
-            },
-          },
-        }));
-      } else {
-        await applyPatches({ [`logs/${bucket}/${id}`]: item });
-      }
+      await commitMutation(`Update ${bucket}/${id}`, {
+        [`logs/${bucket}/${id}`]: item,
+      });
     },
-    [mode, commitLocal, applyPatches]
+    [commitMutation]
   );
 
   const deleteLog = useCallback<TrackerContextValue['deleteLog']>(
     async (bucket, id) => {
-      if (mode === 'local') {
-        commitLocal((prev) => {
-          const copy = { ...(prev.logs[bucket] || {}) } as Record<string, unknown>;
-          delete copy[id];
-          return {
-            ...prev,
-            logs: { ...prev.logs, [bucket]: copy },
-          };
-        });
-      } else if (clients && user) {
-        await remove(ref(clients.db, `users/${user.uid}/logs/${bucket}/${id}`));
-      }
+      await commitMutation(`Delete ${bucket}/${id}`, {
+        [`logs/${bucket}/${id}`]: null,
+      });
     },
-    [mode, commitLocal, clients, user]
+    [commitMutation]
   );
 
   const updateSettings = useCallback(
     async (partial: Partial<UserSettings>) => {
-      if (mode === 'local') {
-        commitLocal((prev) => ({
-          ...prev,
-          settings: { ...prev.settings, ...partial },
-        }));
-      } else {
-        await applyPatches({ settings: { ...db.settings, ...partial } });
-      }
+      await commitMutation('Update settings', {
+        settings: { ...db.settings, ...partial },
+      });
     },
-    [mode, db.settings, commitLocal, applyPatches]
+    [db.settings, commitMutation]
   );
 
   const effectivePlan = useMemo(() => {
@@ -999,6 +982,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     editSessionWithHistory,
     softDeleteSession,
     restoreSession,
+    restoreToCommit,
     mergeDuplicateProblems,
     importPlanSeed,
     restoreBackup,

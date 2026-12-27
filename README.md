@@ -41,6 +41,7 @@ Placement Journey Tracker turns a multi-month placement plan (`2027-01-01` to `2
 - **Smart scheduling (`Asia/Kolkata`):** Handles normal, Moonstone fest, MST-1/2 exam, End-sem, and August re-solve modes, plus a 45-minute compact mode and non-piling backlog.
 - **Profile personalization:** Editable Name (falls back to Google account name) and Passing year (defaults to `2028`) used across the header, plan title, outreach templates, and exports.
 - **Persistent live timer & Focus view:** Start a timer from the header, any Today task, or any DSA problem. Survives refresh and syncs across devices, with Pause/Resume, Focus view (problem link, elapsed vs estimate, live notes), Stop → `LogSheet`, and a >3 hour confirmation prompt.
+- **Immutable `commits/` history:** Every data change writes an atomic commit entry (`time`, `device`, `message`, `before`, `after`, periodic snapshots) under `commits/`, enforced append-only by `database.rules.json`. Includes a History timeline in Settings with preview, non-destructive restore, external edit detection, and a locked JSON editor (`UNLOCK`).
 
 ## Screens
 
@@ -70,6 +71,7 @@ users/{uid}/
 ├── curriculum/        # Topics, sub-topics, problems, latestStatus
 ├── sessions/          # Problem & study sessions (soft-delete via deletedAt)
 ├── history/           # Append-only pre-edit session snapshots
+├── commits/           # Append-only atomic commit log (time, device, message, before, after, snapshots)
 ├── activeTimer/       # Persistent live timer state
 ├── settings/          # profile {name, passingYear}, statuses, statusSemantics, thresholds, links
 ├── meta/              # Curriculum sync metadata
@@ -146,8 +148,7 @@ Open `http://localhost:5173`, go to **Settings** (profile icon), and import `pla
 
 ## Roadmap / Planned
 
-- **Immutable `commits/` history (next):** Atomic commit log with database-enforced append-only rules, History timeline/preview/restore in Settings, and external edit detection.
-- **Browser E2E & Visual Verification:** Run Playwright suite in Chromium and verify 1440px / 380px screenshots in light & dark themes.
+- **Browser E2E & Visual Verification (next):** Run Playwright suite in Chromium and verify 1440px / 380px screenshots in light & dark themes.
 
 ## Credits
 

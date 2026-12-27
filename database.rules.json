@@ -3,7 +3,40 @@
     "users": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
-        ".write": "auth != null && auth.uid === $uid",
+        "schemaVersion": {
+          ".write": "auth != null && auth.uid === $uid"
+        },
+        "curriculum": {
+          ".write": "auth != null && auth.uid === $uid"
+        },
+        "sessions": {
+          ".write": "auth != null && auth.uid === $uid"
+        },
+        "activeTimer": {
+          ".write": "auth != null && auth.uid === $uid"
+        },
+        "settings": {
+          ".write": "auth != null && auth.uid === $uid"
+        },
+        "meta": {
+          ".write": "auth != null && auth.uid === $uid"
+        },
+        "daily": {
+          ".write": "auth != null && auth.uid === $uid"
+        },
+        "logs": {
+          ".write": "auth != null && auth.uid === $uid"
+        },
+        "plan": {
+          "base": {
+            ".write": "auth != null && auth.uid === $uid"
+          },
+          "changes": {
+            "$changeId": {
+              ".write": "auth != null && auth.uid === $uid && !data.exists()"
+            }
+          }
+        },
         "history": {
           "$sessionId": {
             "$revId": {
@@ -11,11 +44,9 @@
             }
           }
         },
-        "plan": {
-          "changes": {
-            "$changeId": {
-              ".write": "auth != null && auth.uid === $uid && !data.exists()"
-            }
+        "commits": {
+          "$commitId": {
+            ".write": "auth != null && auth.uid === $uid && !data.exists()"
           }
         }
       }

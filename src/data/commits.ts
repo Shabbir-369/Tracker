@@ -1,0 +1,170 @@
+import type { CommitEntry, UserDatabase } from '../types/logs';
+
+export function getDeviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'node';
+  const ua = navigator.userAgent || '';
+  if (/Mobile|Android|iPhone/i.test(ua)) return 'mobile-web';
+  return 'desktop-web';
+}
+
+function getAtPath(obj: unknown, path: string): unknown {
+  const parts = path.split('/').filter(Boolean);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let cur: any = obj;
+  for (const p of parts) {
+    if (cur == null || typeof cur !== 'object') return null;
+    cur = cur[p];
+  }
+  return cur === undefined ? null : cur;
+}
+
+function setAtPath(obj: unknown, path: string, value: unknown): void {
+  const parts = path.split('/').filter(Boolean);
+  if (parts.length === 0) return;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let cur: any = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const key = parts[i]!;
+    if (cur[key] == null || typeof cur[key] !== 'object') {
+      cur[key] = {};
+    }
+    cur = cur[key];
+  }
+  const last = parts[parts.length - 1]!;
+  if (value === null || value === undefined) {
+    delete cur[last];
+  } else {
+    cur[last] = value;
+  }
+}
+
+/**
+ * Deterministic 32-bit FNV-1a digest of the mutable user state
+ * (excluding `commits`, `history`, `activeTimer`, and `meta.lastCommitDigest`).
+ */
+export function computeStateDigest(db: UserDatabase): string {
+  const payload = JSON.stringify({
+    curriculum: db.curriculum || {},
+    sessions: db.sessions || {},
+    plan: db.plan || {},
+    daily: db.daily || {},
+    logs: db.logs || {},
+    settings: db.settings || {},
+  });
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < payload.length; i++) {
+    hash ^= payload.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+export function extractMutableSnapshot(db: UserDatabase): Record<string, unknown> {
+  return JSON.parse(
+    JSON.stringify({
+      curriculum: db.curriculum || {},
+      sessions: db.sessions || {},
+      plan: db.plan || { base: null, changes: {} },
+      daily: db.daily || {},
+      logs: db.logs || {},
+      settings: db.settings || {},
+    })
+  ) as Record<string, unknown>;
+}
+
+/**
+ * Builds an atomic commit entry + RTDB multi-path update for any state mutation.
+ */
+export function buildCommitUpdate(
+  prevDb: UserDatabase,
+  message: string,
+  patches: Record<string, unknown>,
+  options: {
+    nowMs?: number;
+    device?: string;
+    forceSnapshot?: boolean;
+  } = {}
+): {
+  nextDb: UserDatabase;
+  commitEntry: CommitEntry;
+  rtdbPatches: Record<string, unknown>;
+} {
+  const nowMs = options.nowMs ?? Date.now();
+  const device = options.device ?? getDeviceLabel();
+  const nextDb: UserDatabase = JSON.parse(JSON.stringify(prevDb)) as UserDatabase;
+
+  const before: Record<string, unknown> = {};
+  const after: Record<string, unknown> = {};
+
+  for (const [path, val] of Object.entries(patches)) {
+    before[path] = getAtPath(prevDb, path);
+    after[path] = val === undefined ? null : val;
+    setAtPath(nextDb, path, val);
+  }
+
+  const existingCommits = Object.values(prevDb.commits || {});
+  const maxSeq = existingCommits.reduce((m, c) => Math.max(m, c.seq || 0), 0);
+  const seq = maxSeq + 1;
+  const commitId = `c_${String(seq).padStart(5, '0')}_${nowMs.toString(36)}`;
+
+  const digest = computeStateDigest(nextDb);
+  nextDb.meta = { ...nextDb.meta, lastCommitDigest: digest };
+
+  const includeSnapshot = options.forceSnapshot || seq === 1 || seq % 10 === 0;
+  const commitEntry: CommitEntry = {
+    id: commitId,
+    seq,
+    time: nowMs,
+    device,
+    message,
+    before,
+    after,
+    ...(includeSnapshot ? { snapshot: extractMutableSnapshot(nextDb) } : {}),
+  };
+
+  nextDb.commits = { ...(nextDb.commits || {}), [commitId]: commitEntry };
+
+  const rtdbPatches: Record<string, unknown> = {
+    ...patches,
+    [`commits/${commitId}`]: commitEntry,
+    'meta/lastCommitDigest': digest,
+  };
+
+  return { nextDb, commitEntry, rtdbPatches };
+}
+
+/**
+ * Reconstructs the mutable state at `targetCommitId` by finding the nearest
+ * snapshot at or before that commit and replaying `after` patches forward.
+ */
+export function reconstructStateAtCommit(
+  commitsMap: Record<string, CommitEntry> | undefined,
+  targetCommitId: string
+): Record<string, unknown> | null {
+  const sorted = Object.values(commitsMap || {}).sort((a, b) => a.seq - b.seq);
+  const targetIdx = sorted.findIndex((c) => c.id === targetCommitId);
+  if (targetIdx < 0) return null;
+
+  let snapIdx = -1;
+  for (let i = targetIdx; i >= 0; i--) {
+    if (sorted[i]!.snapshot) {
+      snapIdx = i;
+      break;
+    }
+  }
+  if (snapIdx < 0) return null;
+
+  const state = JSON.parse(JSON.stringify(sorted[snapIdx]!.snapshot)) as Record<
+    string,
+    unknown
+  >;
+
+  for (let i = snapIdx + 1; i <= targetIdx; i++) {
+    const c = sorted[i]!;
+    for (const [path, val] of Object.entries(c.after || {})) {
+      setAtPath(state, path, val);
+    }
+  }
+
+  return state;
+}

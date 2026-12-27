@@ -1,5 +1,5 @@
-import { useState, type ChangeEvent } from 'react';
-import { Upload, Download, Trash2 } from 'lucide-react';
+import { useMemo, useState, type ChangeEvent } from 'react';
+import { Upload, Download, Trash2, History, Lock, RotateCcw } from 'lucide-react';
 import { useTracker } from '../data/repository';
 import {
   exportDatabaseJson,
@@ -8,10 +8,12 @@ import {
   runDataAudit,
   type DataAuditReport,
 } from '../data/backup';
+import { reconstructStateAtCommit } from '../data/commits';
 import { todayIST } from '../engine/dates';
 import type { StatusSemantic } from '../types/tracker';
 import { Button } from '../ui/Button';
 import { Input, Select, Textarea } from '../ui/Input';
+import { Sheet } from '../ui/Sheet';
 import { useToast } from '../ui/Toast';
 
 export function SettingsPage() {
@@ -30,6 +32,7 @@ export function SettingsPage() {
     signOutUser,
     importPlanSeed,
     restoreBackup,
+    restoreToCommit,
     mergeDuplicateProblems,
     rebuildAllStatuses,
     applyCurriculumJson,
@@ -54,7 +57,24 @@ export function SettingsPage() {
   const [newSemantic, setNewSemantic] = useState<StatusSemantic>('solved');
   const [jsonText, setJsonText] = useState('');
   const [showJsonEditor, setShowJsonEditor] = useState(false);
+  const [jsonUnlocked, setJsonUnlocked] = useState(false);
+  const [unlockPhrase, setUnlockPhrase] = useState('');
   const [auditReport, setAuditReport] = useState<DataAuditReport | null>(null);
+  const [previewCommitId, setPreviewCommitId] = useState<string | null>(null);
+
+  const commitsList = useMemo(
+    () =>
+      Object.values(db.commits || {}).sort((a, b) => b.seq - a.seq),
+    [db.commits]
+  );
+
+  const previewState = useMemo(
+    () =>
+      previewCommitId
+        ? reconstructStateAtCommit(db.commits, previewCommitId)
+        : null,
+    [db.commits, previewCommitId]
+  );
 
   const handleImportSeed = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -107,12 +127,24 @@ export function SettingsPage() {
     showToast(`Merged ${count} duplicate problem group(s)`, { tone: 'success' });
   };
 
+  const handleUnlockJson = () => {
+    if (unlockPhrase.trim() !== 'UNLOCK') {
+      showToast('Type UNLOCK to enable the JSON editor', { tone: 'error' });
+      return;
+    }
+    handleExportJson();
+    setJsonUnlocked(true);
+    setUnlockPhrase('');
+    showToast('Backup downloaded · JSON editor unlocked', { tone: 'success' });
+  };
+
   const handleApplyJson = async () => {
     try {
       const parsed = JSON.parse(jsonText);
       await applyCurriculumJson(parsed);
       setShowJsonEditor(false);
-      showToast('Curriculum JSON updated', { tone: 'success' });
+      setJsonUnlocked(false);
+      showToast('Curriculum JSON updated and locked', { tone: 'success' });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Invalid JSON', { tone: 'error' });
     }
@@ -383,19 +415,155 @@ export function SettingsPage() {
         )}
 
         {showJsonEditor && (
-          <div className="space-y-2 pt-2">
-            <Textarea
-              rows={10}
-              className="font-mono"
-              value={jsonText}
-              onChange={(e) => setJsonText(e.target.value)}
-            />
-            <Button size="sm" variant="primary" onClick={() => void handleApplyJson()}>
-              Apply curriculum JSON
-            </Button>
+          <div className="space-y-3 pt-2 border-t border-[var(--border)]">
+            {!jsonUnlocked ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Lock className="w-4 h-4 text-[var(--text-muted)]" />
+                <span className="text-[13px] text-[var(--text-muted)]">
+                  Type <strong>UNLOCK</strong> to edit raw JSON (downloads a backup first):
+                </span>
+                <div className="w-36">
+                  <Input
+                    placeholder="UNLOCK"
+                    value={unlockPhrase}
+                    onChange={(e) => setUnlockPhrase(e.target.value)}
+                  />
+                </div>
+                <Button size="sm" variant="primary" onClick={handleUnlockJson}>
+                  Unlock
+                </Button>
+              </div>
+            ) : (
+              <>
+                <Textarea
+                  rows={10}
+                  className="font-mono"
+                  value={jsonText}
+                  onChange={(e) => setJsonText(e.target.value)}
+                />
+                <div className="flex gap-2">
+                  <Button size="sm" variant="primary" onClick={() => void handleApplyJson()}>
+                    Apply & lock
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setShowJsonEditor(false);
+                      setJsonUnlocked(false);
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </>
+            )}
           </div>
         )}
       </section>
+
+      {/* Immutable Commit History */}
+      <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <History className="w-4 h-4 text-[var(--accent)]" />
+            <h2 className="text-[15px] font-semibold">
+              History ({commitsList.length} commit{commitsList.length === 1 ? '' : 's'})
+            </h2>
+          </div>
+          <span className="text-[13px] text-[var(--text-muted)]">
+            Append-only · enforced by database rules
+          </span>
+        </div>
+
+        {commitsList.length === 0 ? (
+          <p className="text-[13px] text-[var(--text-muted)]">
+            No commits recorded yet. Every change creates an immutable entry here.
+          </p>
+        ) : (
+          <div className="divide-y divide-[var(--border)] max-h-80 overflow-y-auto text-[13px]">
+            {commitsList.map((c) => {
+              const changedKeys = Object.keys(c.after || {});
+              return (
+                <div
+                  key={c.id}
+                  className="py-2.5 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium truncate">
+                      <span className="text-[var(--text-muted)] tabular mr-1.5">#{c.seq}</span>
+                      {c.message}
+                    </div>
+                    <div className="text-[var(--text-muted)] tabular">
+                      {new Date(c.time).toLocaleString()} · {c.device}
+                      {changedKeys.length > 0 && ` · ${changedKeys.length} path(s)`}
+                      {c.snapshot && ' · snapshot'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button size="sm" variant="ghost" onClick={() => setPreviewCommitId(c.id)}>
+                      Preview
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        void restoreToCommit(c.id)
+                          .then(() =>
+                            showToast(`Restored to #${c.seq} (added new commit)`, {
+                              tone: 'success',
+                            })
+                          )
+                          .catch((err) =>
+                            showToast(
+                              err instanceof Error ? err.message : 'Restore failed',
+                              { tone: 'error' }
+                            )
+                          )
+                      }
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" /> Restore
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <Sheet
+        open={!!previewCommitId}
+        onClose={() => setPreviewCommitId(null)}
+        title="Commit state preview"
+        subtitle="Reconstructed from nearest snapshot + patches."
+        wide
+      >
+        {previewState ? (
+          <div className="space-y-3 text-[13px]">
+            <div className="grid grid-cols-3 gap-2 p-3 bg-[var(--surface-subtle)] rounded-[var(--radius)] tabular">
+              <div>
+                Sessions:{' '}
+                <strong>{Object.keys((previewState.sessions as Record<string, unknown>) || {}).length}</strong>
+              </div>
+              <div>
+                Topics:{' '}
+                <strong>{Object.keys((previewState.curriculum as Record<string, unknown>) || {}).length}</strong>
+              </div>
+              <div>
+                Daily logs:{' '}
+                <strong>{Object.keys((previewState.daily as Record<string, unknown>) || {}).length}</strong>
+              </div>
+            </div>
+            <pre className="p-3 bg-[var(--bg)] border border-[var(--border)] rounded-[var(--radius)] max-h-80 overflow-auto text-[12px] font-mono">
+              {JSON.stringify(previewState, null, 2)}
+            </pre>
+          </div>
+        ) : (
+          <p className="text-[13px] text-[var(--text-muted)]">
+            No baseline snapshot available before this commit.
+          </p>
+        )}
+      </Sheet>
 
       {/* Thresholds & Links */}
       <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-3">

@@ -185,15 +185,28 @@ export interface UserSettings {
   };
 }
 
+export interface CommitEntry {
+  id: string;
+  seq: number;
+  time: number;
+  device: string;
+  message: string;
+  before: Record<string, unknown>;
+  after: Record<string, unknown>;
+  snapshot?: Record<string, unknown>;
+}
+
 export interface UserDatabase {
   schemaVersion: number;
   curriculum: CurriculumTree;
   sessions: Record<string, SessionRecord>;
   history?: Record<string, Record<string, SessionRevision>>;
+  commits?: Record<string, CommitEntry>;
   activeTimer: ActiveTimer | null;
   settings: UserSettings;
   meta: {
     curriculumInitialized?: boolean;
+    lastCommitDigest?: string;
     curriculumSource?: {
       source: string;
       totalProblems: number;
