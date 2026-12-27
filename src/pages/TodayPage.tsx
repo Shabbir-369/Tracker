@@ -458,9 +458,20 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
   const handleApproveRule = async () => {
     const rule = rules[0];
     if (!rule?.proposedChange) return;
+    const ch = rule.proposedChange;
     try {
-      await addPlanChange(rule.proposedChange);
-      showToast('Plan updated from suggestion', { tone: 'success' });
+      await addPlanChange(ch);
+      showToast('Plan updated from suggestion', {
+        tone: 'success',
+        onUndo: () =>
+          addPlanChange({
+            date: todayIST(),
+            field: ch.field,
+            oldValue: ch.newValue,
+            newValue: ch.oldValue,
+            reason: `Undo: ${ch.reason}`,
+          }),
+      });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to update plan', {
         tone: 'error',
@@ -661,9 +672,16 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
       {/* Rule Suggestion (1 at a time) */}
       {rules.length > 0 && (
         <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]">
-          <div className="min-w-0 flex-1">
-            <span className="font-medium">{rules[0]!.title}:</span>{' '}
-            <span className="text-[var(--text-muted)]">{rules[0]!.explanation}</span>
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div>
+              <span className="font-medium">{rules[0]!.title}:</span>{' '}
+              <span className="text-[var(--text-muted)]">{rules[0]!.explanation}</span>
+            </div>
+            {rules[0]!.beforeSummary && rules[0]!.afterSummary && (
+              <div className="text-[12px] text-[var(--text-muted)] tabular">
+                Before: {rules[0]!.beforeSummary} → After: {rules[0]!.afterSummary}
+              </div>
+            )}
           </div>
           {rules[0]!.proposedChange && (
             <Button size="sm" onClick={() => void handleApproveRule()}>

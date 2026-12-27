@@ -220,6 +220,8 @@ export interface RuleSuggestion {
   title: string;
   explanation: string;
   actionLabel: string;
+  beforeSummary?: string;
+  afterSummary?: string;
   proposedChange?: Omit<PlanChange, 'id' | 'createdAt'>;
 }
 
@@ -266,31 +268,40 @@ export function evaluatePlanRules(
         ? plan.weeks.findIndex((w) => w.week === nextWeek.week)
         : -1;
       const currentTarget = nextWeek?.dsaSolvedTotal ?? 0;
-      const lowered = Math.max(0, Math.round(currentTarget * 0.9));
+      const prevTotal =
+        nextIdx > 0 ? plan.weeks[nextIdx - 1]!.dsaSolvedTotal : 0;
+      const currentWeekDelta = Math.max(0, currentTarget - prevTotal);
+      const loweredWeekDelta = Math.max(0, Math.round(currentWeekDelta * 0.85));
+      const lowered = prevTotal + loweredWeekDelta;
 
-      suggestions.push({
-        id: 'rule_adherence_80',
-        severity: 'warning',
-        title: 'Two weeks under 80% completion',
-        explanation: `Last two weeks finished at ${Math.round(rates[0]!)}% and ${Math.round(rates[1]!) }%. Lower upcoming weekly DSA target to ${lowered} and record the blocker.`,
-        actionLabel: 'Lower upcoming target',
-        proposedChange:
-          nextIdx >= 0 && currentTarget > 0
-            ? {
-                date: dateKey,
-                field: `weeks.${nextIdx}.dsaSolvedTotal`,
-                oldValue: currentTarget,
-                newValue: lowered,
-                reason: 'Auto-suggested: 2 consecutive weeks under 80% completion',
-              }
-            : undefined,
-      });
+      if (lowered < currentTarget && nextWeek) {
+        suggestions.push({
+          id: 'rule_adherence_80',
+          severity: 'warning',
+          title: 'Two weeks under 80% completion',
+          explanation: `Last two weeks finished at ${Math.round(rates[0]!)}% and ${Math.round(rates[1]!) }%. Lower Week ${nextWeek.week} new-problem target by 15% (${currentWeekDelta} → ${loweredWeekDelta}).`,
+          actionLabel: 'Lower upcoming target',
+          beforeSummary: `Week ${nextWeek.week} target: ${currentWeekDelta} new problems (${currentTarget} total)`,
+          afterSummary: `Week ${nextWeek.week} target: ${loweredWeekDelta} new problems (${lowered} total)`,
+          proposedChange: {
+            date: dateKey,
+            field: `weeks.${nextIdx}.dsaSolvedTotal`,
+            oldValue: currentTarget,
+            newValue: lowered,
+            reason: 'Auto-suggested: 2 consecutive weeks under 80% completion (-15%)',
+          },
+        });
+      }
     }
   }
 
   // Rule 2: Fewer than 3 of 5 re-solves succeeded on the most recent Sunday (only when 5 were attempted)
   const planStart = plan.start || '2027-01-01';
-  if (dateKey >= planStart) {
+  const [curPauseStart, curPauseEnd] = String(plan.pauseNewProblemsWindow || '').split('..');
+  const alreadyPaused = Boolean(
+    curPauseStart && curPauseEnd && dateKey >= curPauseStart && dateKey <= curPauseEnd
+  );
+  if (dateKey >= planStart && !alreadyPaused) {
     let checkDate = dateKey;
     for (let i = 0; i < 7; i++) {
       if (checkDate >= planStart && isSundayIST(checkDate)) {
@@ -300,26 +311,23 @@ export function evaluatePlanRules(
           semantics
         );
         if (attemptedCount >= 5 && succeededCount < 3) {
-          const nextWeek = findWeekForDate(addDaysIST(checkDate, 1), plan.weeks);
-          const nextIdx = nextWeek
-            ? plan.weeks.findIndex((w) => w.week === nextWeek.week)
-            : -1;
+          const pauseEnd = addDaysIST(dateKey, 1);
+          const nextWindow = `${dateKey}..${pauseEnd}`;
           suggestions.push({
             id: 'rule_sunday_resolves',
             severity: 'warning',
             title: 'Pause new DSA problems for 2 days',
             explanation: `${succeededCount} of ${attemptedCount} Sunday re-solves succeeded on ${checkDate}. Consolidate spaced re-solves before adding new problems.`,
             actionLabel: 'Pause new problems (2 days)',
-            proposedChange:
-              nextIdx >= 0 && nextWeek
-                ? {
-                    date: dateKey,
-                    field: `weeks.${nextIdx}.dsaTopic`,
-                    oldValue: nextWeek.dsaTopic,
-                    newValue: `${nextWeek.dsaTopic} (2-day re-solve pause)`,
-                    reason: `${succeededCount} of ${attemptedCount} Sunday re-solves succeeded on ${checkDate}`,
-                  }
-                : undefined,
+            beforeSummary: `New problems active on ${dateKey} and ${pauseEnd}`,
+            afterSummary: `New problems paused (${dateKey} to ${pauseEnd})`,
+            proposedChange: {
+              date: dateKey,
+              field: 'pauseNewProblemsWindow',
+              oldValue: plan.pauseNewProblemsWindow || '',
+              newValue: nextWindow,
+              reason: `${succeededCount} of ${attemptedCount} Sunday re-solves succeeded on ${checkDate}`,
+            },
           });
         }
         break;

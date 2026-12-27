@@ -146,6 +146,7 @@ export interface PlanSeed {
   aptitudeLinks: AptitudeLink[];
   interviewSkills: InterviewSkill[];
   sections: PlanSection[];
+  pauseNewProblemsWindow?: string; // "YYYY-MM-DD..YYYY-MM-DD"
 }
 
 export interface PlanChange {

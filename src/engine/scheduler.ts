@@ -135,16 +135,22 @@ function sliceProblemsForDay(
   return problems.slice(start, end);
 }
 
-/**
- * Returns the scheduled new DSA problems for `dateKey`.
- */
-export function getNewProblemsForDate(
+function isDatePausedForNewProblems(dateKey: string, plan: PlanSeed): boolean {
+  if (!plan.pauseNewProblemsWindow) return false;
+  const [pStart, pEnd] = String(plan.pauseNewProblemsWindow).split('..');
+  return Boolean(pStart && pEnd && dateKey >= pStart && dateKey <= pEnd);
+}
+
+function getRawNewProblemsForDate(
   dateKey: string,
   plan: PlanSeed,
   mode: DayMode
 ): { topic: string; problems: DsaProblemRef[] } {
   if (mode === 'pre_start' || mode === 'august') {
     return { topic: '', problems: [] };
+  }
+  if (isDatePausedForNewProblems(dateKey, plan)) {
+    return { topic: 'Paused for consolidation (2-day re-solve pause)', problems: [] };
   }
 
   const daily = (plan.dsaDaily || []).find((d) => d.date === dateKey);
@@ -200,6 +206,71 @@ export function getNewProblemsForDate(
   }
 
   return { topic: '', problems: [] };
+}
+
+/**
+ * Returns the scheduled new DSA problems for `dateKey`, honoring 2-day pauses
+ * and any lowered `weeks[i].dsaSolvedTotal` target.
+ */
+export function getNewProblemsForDate(
+  dateKey: string,
+  plan: PlanSeed,
+  mode: DayMode
+): { topic: string; problems: DsaProblemRef[] } {
+  const raw = getRawNewProblemsForDate(dateKey, plan, mode);
+  if (raw.problems.length === 0) return raw;
+
+  const weeks = plan.weeks || [];
+  const weekIdx = weeks.findIndex((w) => dateKey >= w.start && dateKey <= w.end);
+  if (weekIdx < 0) return raw;
+
+  const week = weeks[weekIdx]!;
+  const prevWeek = weekIdx > 0 ? weeks[weekIdx - 1]! : null;
+  const weekDelta = Math.max(0, week.dsaSolvedTotal - (prevWeek?.dsaSolvedTotal ?? 0));
+
+  const dayList: { date: string; count: number }[] = [];
+  let cur = week.start;
+  let rawSum = 0;
+  while (cur <= week.end) {
+    const ev = findCalendarEvent(cur, plan.calendar);
+    const m: DayMode = cur.startsWith('2027-08')
+      ? 'august'
+      : ev?.type === 'fest'
+        ? 'fest'
+        : ev?.type === 'exam'
+          ? 'mst'
+          : ev?.type === 'endsem'
+            ? 'endsem'
+            : 'normal';
+    const c = getRawNewProblemsForDate(cur, plan, m).problems.length;
+    dayList.push({ date: cur, count: c });
+    rawSum += c;
+    cur = addDaysIST(cur, 1);
+  }
+
+  if (weekDelta >= rawSum) return raw;
+
+  let toTrim = rawSum - weekDelta;
+  while (toTrim > 0) {
+    let bestIdx = -1;
+    let bestCount = 0;
+    for (let i = dayList.length - 1; i >= 0; i--) {
+      if (dayList[i]!.count > bestCount) {
+        bestCount = dayList[i]!.count;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0 || bestCount === 0) break;
+    dayList[bestIdx]!.count--;
+    toTrim--;
+  }
+
+  const allowedForDate =
+    dayList.find((d) => d.date === dateKey)?.count ?? raw.problems.length;
+  return {
+    topic: raw.topic,
+    problems: raw.problems.slice(0, allowedForDate),
+  };
 }
 
 export function isTaskCompleted(
