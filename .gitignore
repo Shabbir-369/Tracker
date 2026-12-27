@@ -10,4 +10,5 @@ playwright-report/
 *.key
 *serviceAccount*.json
 *_PROMPT.md
+dsa-tracker/
 .DS_Store

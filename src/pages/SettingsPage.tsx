@@ -191,9 +191,7 @@ export function SettingsPage() {
         <h2 className="text-[15px] font-semibold">Profile</h2>
         <div className="grid sm:grid-cols-2 gap-3">
           <label className="space-y-1 block">
-            <span className="text-[13px] text-[var(--text-muted)]">
-              Name (falls back to Google account name if empty)
-            </span>
+            <span className="text-[13px] text-[var(--text-muted)]">Name</span>
             <Input
               placeholder={user?.displayName || 'Your name'}
               value={profileName}
