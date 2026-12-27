@@ -10,12 +10,7 @@ function dsaStaticRedirectPlugin(): Plugin {
   return {
     name: 'dsa-static-route',
     configureServer(server) {
-      server.middlewares.use((req, res, next) => {
-        if (req.url === '/dsa') {
-          res.writeHead(302, { Location: '/dsa/' });
-          res.end();
-          return;
-        }
+      server.middlewares.use((req, _res, next) => {
         if (req.url === '/dsa/') {
           req.url = '/dsa/index.html';
         }
@@ -23,12 +18,7 @@ function dsaStaticRedirectPlugin(): Plugin {
       });
     },
     configurePreviewServer(server) {
-      server.middlewares.use((req, res, next) => {
-        if (req.url === '/dsa') {
-          res.writeHead(302, { Location: '/dsa/' });
-          res.end();
-          return;
-        }
+      server.middlewares.use((req, _res, next) => {
         if (req.url === '/dsa/') {
           req.url = '/dsa/index.html';
         }

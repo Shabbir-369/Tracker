@@ -352,6 +352,9 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         saveLocalDb(nextDb);
         setDb(nextDb);
       } else {
+        if (!user) {
+          throw new Error('Sign in with Google first to save changes.');
+        }
         setDb(nextDb);
         await applyPatches(rtdbPatches, opts.mutationId);
       }

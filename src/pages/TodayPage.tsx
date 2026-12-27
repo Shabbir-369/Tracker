@@ -359,7 +359,7 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
                     <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
                   )}
                   <span
-                    className={`text-[15px] font-medium truncate ${
+                    className={`text-[15px] font-medium leading-snug ${
                       isDone || isSkipped ? 'line-through text-[var(--text-muted)]' : ''
                     }`}
                   >

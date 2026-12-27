@@ -160,6 +160,7 @@ export function PlanPage() {
                   <Button
                     size="sm"
                     variant="ghost"
+                    aria-label="Edit"
                     onClick={() =>
                       openEditor(`Edit ${ev.name}`, [
                         { path: `calendar.${idx}.start`, label: 'Start date', value: ev.start, type: 'date' },
@@ -189,6 +190,7 @@ export function PlanPage() {
                   <Button
                     size="sm"
                     variant="ghost"
+                    aria-label="Edit"
                     onClick={() =>
                       openEditor(`Edit ${m['End of']} target`, [
                         { path: `monthlyTargets.${idx}.DSA`, label: 'DSA target', value: m.DSA },
@@ -223,6 +225,7 @@ export function PlanPage() {
                   <Button
                     size="sm"
                     variant="ghost"
+                    aria-label="Edit"
                     onClick={() =>
                       openEditor(`Edit Week ${w.week}`, [
                         { path: `weeks.${idx}.start`, label: 'Start date', value: w.start, type: 'date' },

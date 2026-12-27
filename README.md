@@ -58,7 +58,7 @@ Placement Journey Tracker turns a multi-month placement plan (`2027-01-01` to `2
 
 - **Frontend:** React 18, TypeScript (strict), React Router v6, Tailwind CSS v4, Lucide icons
 - **Backend:** Firebase Authentication (Google) & Firebase Realtime Database (modular SDK)
-- **Testing:** Vitest (unit tests), Playwright (E2E suite configured, pending browser run)
+- **Testing:** Vitest (20/20 unit tests passing), Playwright + Chromium (E2E passing across Today, Timer, Focus, DSA, Plan, and History restore)
 - **Build & Hosting:** Vite, PWA manifest + service worker, Vercel
 
 ## Data layout
@@ -148,7 +148,7 @@ Open `http://localhost:5173`, go to **Settings** (profile icon), and import `pla
 
 ## Roadmap / Planned
 
-- **Browser E2E & Visual Verification (next):** Run Playwright suite in Chromium and verify 1440px / 380px screenshots in light & dark themes.
+- **Firebase Emulator Rules Test:** Verify append-only `commits/` and `history/` rejection against a local RTDB emulator (Java runtime required). Deploy `database.rules.json` to enforce in production.
 
 ## Credits
 

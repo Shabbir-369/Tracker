@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTracker } from '../data/repository';
 import type { LogInput } from '../data/saveLog';
-import { todayIST } from '../engine/dates';
+import { parseISTDateToUtcMs, todayIST } from '../engine/dates';
 import { Sheet } from '../ui/Sheet';
 import { Button } from '../ui/Button';
 import { Input, Select, Textarea } from '../ui/Input';
@@ -146,9 +146,14 @@ export function LogSheet({ open, prefill, onClose }: LogSheetProps) {
         setError('Enter or select a DSA problem.');
         return;
       }
+      const startedAtMs =
+        date === todayIST()
+          ? Date.now()
+          : parseISTDateToUtcMs(date) + 6 * 3600 * 1000;
       input = {
         kind: 'dsa',
         date,
+        startedAt: startedAtMs,
         taskId: prefill?.taskId,
         problemId: chosen?.problemId || prefill?.problemId || null,
         slug: prefill?.slug,
@@ -166,9 +171,14 @@ export function LogSheet({ open, prefill, onClose }: LogSheetProps) {
       const firstTopic = Object.keys(db.curriculum)[0] || 'general';
       const firstSub =
         Object.keys(db.curriculum[firstTopic]?.subtopics || {})[0] || 'general';
+      const startedAtMs =
+        date === todayIST()
+          ? Date.now()
+          : parseISTDateToUtcMs(date) + 6 * 3600 * 1000;
       input = {
         kind: 'study',
         date,
+        startedAt: startedAtMs,
         taskId: prefill?.taskId,
         topicId: prefill?.topicId || firstTopic,
         subtopicId: prefill?.subtopicId || firstSub,
