@@ -5,7 +5,7 @@ import { addDaysIST, daysBetweenIST, isSundayIST, toISTDateKey } from './dates';
 import {
   countDsaActivityOnDate,
   countUniqueNewProblemsSolved,
-  isCountedSolved,
+  summarizeProblemSessions,
 } from './dsa';
 import { buildDaySchedule, findWeekForDate, isTaskCompleted } from './scheduler';
 
@@ -135,20 +135,20 @@ export function compute14DayForecast(
   sessions: Record<string, SessionRecord>,
   semantics: Record<string, StatusSemantic>
 ): ForecastResult {
-  const actual = countUniqueNewProblemsSolved(sessions, semantics, dateKey);
+  const summaries = summarizeProblemSessions(sessions, semantics, dateKey);
+  let actual = 0;
   const windowStart = addDaysIST(dateKey, -13);
+  let newSolvedInWindow = 0;
 
-  const solvedInWindow = new Set<string>();
-  for (const s of Object.values(sessions || {})) {
-    if (!s || s.deletedAt || s.type !== 'problem' || !s.problemId) continue;
-    if (!isCountedSolved(s.status, semantics)) continue;
-    const d = toISTDateKey(Number(s.startedAt));
-    if (d >= windowStart && d <= dateKey) {
-      solvedInWindow.add(s.problemId);
+  for (const sum of summaries.values()) {
+    if (!sum.firstSolvedDate) continue;
+    actual++;
+    if (sum.firstSolvedDate >= windowStart && sum.firstSolvedDate <= dateKey) {
+      newSolvedInWindow++;
     }
   }
 
-  const pacePerDay = Number((solvedInWindow.size / 14).toFixed(2));
+  const pacePerDay = Number((newSolvedInWindow / 14).toFixed(2));
 
   const nextMonthly = (plan.monthlyTargets || []).find((mt) => {
     const num = parseInt(mt.DSA, 10);
