@@ -1,4 +1,18 @@
 import type { CommitDiff, CommitEntry, UserDatabase } from '../types/logs';
+import type { PlanSeed } from '../types/plan';
+import type { CurriculumTree } from '../types/tracker';
+
+const OFFICIAL_A2Z_SOURCE = 'tuf-a2z';
+export const WEEKLY_SNAPSHOT_INTERVAL_MS = 7 * 86_400_000;
+
+export function stripCommitsForLocalStorage(
+  db: UserDatabase
+): Omit<UserDatabase, 'commits' | 'history'> {
+  const { commits: _c, history: _h, ...rest } = db;
+  void _c;
+  void _h;
+  return rest;
+}
 
 export function getDeviceLabel(): string {
   if (typeof navigator === 'undefined') return 'node';
@@ -107,15 +121,54 @@ export function computeStateDigest(db: UserDatabase): string {
 }
 
 export function extractMutableSnapshot(db: UserDatabase): Record<string, unknown> {
+  const compactCurr: Record<string, unknown> = {};
+  const a2zOverrides: Record<string, { latestStatus?: string; notes?: string; tags?: string[] }> = {};
+
+  for (const [tid, t] of Object.entries(db.curriculum || {})) {
+    if (!t) continue;
+    if (t.source !== OFFICIAL_A2Z_SOURCE) {
+      compactCurr[tid] = t;
+      continue;
+    }
+    const customSubs: Record<string, unknown> = {};
+    for (const [sid, s] of Object.entries(t.subtopics || {})) {
+      if (!s) continue;
+      const customProbs: Record<string, unknown> = {};
+      for (const [pid, p] of Object.entries(s.problems || {})) {
+        if (!p) continue;
+        if (p.source === OFFICIAL_A2Z_SOURCE) {
+          a2zOverrides[pid] = {
+            latestStatus: p.latestStatus,
+            ...(p.notes ? { notes: p.notes } : {}),
+            ...(p.tags && p.tags.length > 0 ? { tags: p.tags } : {}),
+          };
+        } else {
+          customProbs[pid] = p;
+        }
+      }
+      if (s.source !== OFFICIAL_A2Z_SOURCE || Object.keys(customProbs).length > 0) {
+        customSubs[sid] = { ...s, problems: customProbs };
+      }
+    }
+    if (Object.keys(customSubs).length > 0) {
+      compactCurr[tid] = { ...t, subtopics: customSubs };
+    }
+  }
+
   return stripUndefined(
     JSON.parse(
       JSON.stringify({
-        curriculum: db.curriculum || {},
+        curriculum: compactCurr,
         sessions: db.sessions || {},
-        plan: db.plan || { base: null, changes: {} },
+        plan: {
+          changes: db.plan?.changes || {},
+          ...(db.plan?.base ? {} : { base: null }),
+        },
         daily: db.daily || {},
         logs: db.logs || {},
         settings: db.settings || {},
+        _omitStaticPlanBase: !!db.plan?.base,
+        ...(Object.keys(a2zOverrides).length > 0 ? { _a2zOverrides: a2zOverrides } : {}),
       })
     ) as Record<string, unknown>
   );
@@ -158,13 +211,24 @@ export function buildCommitUpdate(
 
   const existingCommits = Object.values(prevDb.commits || {});
   const maxSeq = existingCommits.reduce((m, c) => Math.max(m, c.seq || 0), 0);
-  const seq = maxSeq + 1;
+  const seq = Math.max(prevDb.meta?.lastCommitSeq || 0, maxSeq) + 1;
   const commitId = `c_${String(seq).padStart(5, '0')}_${nowMs.toString(36)}`;
 
-  const digest = computeStateDigest(nextDb);
-  nextDb.meta = { ...nextDb.meta, lastCommitDigest: digest };
+  const lastSnapshotTime = prevDb.meta?.lastSnapshotTime || 0;
+  const includeSnapshot =
+    options.forceSnapshot ||
+    seq === 1 ||
+    !lastSnapshotTime ||
+    nowMs - lastSnapshotTime >= WEEKLY_SNAPSHOT_INTERVAL_MS;
 
-  const includeSnapshot = options.forceSnapshot || seq === 1 || seq % 10 === 0;
+  const digest = computeStateDigest(nextDb);
+  nextDb.meta = {
+    ...nextDb.meta,
+    lastCommitDigest: digest,
+    lastCommitSeq: seq,
+    ...(includeSnapshot ? { lastSnapshotTime: nowMs } : {}),
+  };
+
   const commitEntry: CommitEntry = stripUndefined({
     id: commitId,
     seq,
@@ -183,6 +247,10 @@ export function buildCommitUpdate(
   }
   rtdbPatches[`commits/${commitId}`] = commitEntry;
   rtdbPatches['meta/lastCommitDigest'] = digest;
+  rtdbPatches['meta/lastCommitSeq'] = seq;
+  if (includeSnapshot) {
+    rtdbPatches['meta/lastSnapshotTime'] = nowMs;
+  }
 
   return { nextDb, commitEntry, rtdbPatches };
 }
@@ -193,7 +261,11 @@ export function buildCommitUpdate(
  */
 export function reconstructStateAtCommit(
   commitsMap: Record<string, CommitEntry> | undefined,
-  targetCommitId: string
+  targetCommitId: string,
+  fallbacks?: {
+    planBase?: PlanSeed | null;
+    curriculum?: CurriculumTree;
+  }
 ): Record<string, unknown> | null {
   const sorted = Object.values(commitsMap || {}).sort((a, b) => a.seq - b.seq);
   const targetIdx = sorted.findIndex((c) => c.id === targetCommitId);
@@ -212,6 +284,53 @@ export function reconstructStateAtCommit(
     string,
     unknown
   >;
+
+  if (state._omitStaticPlanBase) {
+    const planObj = (state.plan as Record<string, unknown>) || {};
+    planObj.base = fallbacks?.planBase ? JSON.parse(JSON.stringify(fallbacks.planBase)) : null;
+    state.plan = planObj;
+  }
+  delete state._omitStaticPlanBase;
+
+  const a2zOverrides = state._a2zOverrides as
+    | Record<string, { latestStatus?: string; notes?: string; tags?: string[] }>
+    | undefined;
+  delete state._a2zOverrides;
+
+  if (a2zOverrides && fallbacks?.curriculum) {
+    const curr = (state.curriculum as CurriculumTree) || {};
+    for (const [tid, t] of Object.entries(fallbacks.curriculum)) {
+      if (t.source !== OFFICIAL_A2Z_SOURCE) continue;
+      const mergedTopic = curr[tid]
+        ? JSON.parse(JSON.stringify(curr[tid]))
+        : { ...JSON.parse(JSON.stringify(t)), subtopics: {} };
+      mergedTopic.subtopics = mergedTopic.subtopics || {};
+      for (const [sid, s] of Object.entries(t.subtopics || {})) {
+        const mergedSub = mergedTopic.subtopics[sid]
+          ? mergedTopic.subtopics[sid]
+          : { ...JSON.parse(JSON.stringify(s)), problems: {} };
+        mergedSub.problems = mergedSub.problems || {};
+        for (const [pid, p] of Object.entries(s.problems || {})) {
+          if (p.source === OFFICIAL_A2Z_SOURCE) {
+            const ov = a2zOverrides[pid];
+            mergedSub.problems[pid] = {
+              ...p,
+              ...(ov
+                ? {
+                    latestStatus: ov.latestStatus ?? p.latestStatus,
+                    ...(ov.notes !== undefined ? { notes: ov.notes } : {}),
+                    ...(ov.tags !== undefined ? { tags: ov.tags } : {}),
+                  }
+                : {}),
+            };
+          }
+        }
+        mergedTopic.subtopics[sid] = mergedSub;
+      }
+      curr[tid] = mergedTopic;
+    }
+    state.curriculum = curr;
+  }
 
   for (let i = snapIdx + 1; i <= targetIdx; i++) {
     const c = sorted[i]!;

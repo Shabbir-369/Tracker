@@ -45,6 +45,11 @@ export function SettingsPage() {
     pendingQueueCount,
     migratedCount,
     db,
+    historyCommits,
+    historyLoaded,
+    hasMoreHistory,
+    historyLoading,
+    loadHistoryPage,
     displayName,
     passingYear,
     effectivePlan,
@@ -86,24 +91,32 @@ export function SettingsPage() {
   const [auditReport, setAuditReport] = useState<DataAuditReport | null>(null);
   const [previewCommitId, setPreviewCommitId] = useState<string | null>(null);
   const [previewFullState, setPreviewFullState] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+
+  const activeCommitsMap = useMemo(
+    () => (Object.keys(historyCommits).length > 0 ? historyCommits : db.commits || {}),
+    [historyCommits, db.commits]
+  );
 
   const commitsList = useMemo(
-    () =>
-      Object.values(db.commits || {}).sort((a, b) => b.seq - a.seq),
-    [db.commits]
+    () => Object.values(activeCommitsMap).sort((a, b) => b.seq - a.seq),
+    [activeCommitsMap]
   );
 
   const previewCommit = useMemo(
-    () => (previewCommitId ? db.commits?.[previewCommitId] || null : null),
-    [db.commits, previewCommitId]
+    () => (previewCommitId ? activeCommitsMap[previewCommitId] || null : null),
+    [activeCommitsMap, previewCommitId]
   );
 
   const previewState = useMemo(
     () =>
       previewCommitId && previewFullState
-        ? reconstructStateAtCommit(db.commits, previewCommitId)
+        ? reconstructStateAtCommit(activeCommitsMap, previewCommitId, {
+            planBase: db.plan.base,
+            curriculum: db.curriculum,
+          })
         : null,
-    [db.commits, previewCommitId, previewFullState]
+    [activeCommitsMap, previewCommitId, previewFullState, db.plan.base, db.curriculum]
   );
 
   const handleImportSeed = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -530,77 +543,109 @@ export function SettingsPage() {
 
       {/* Immutable Commit History */}
       <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <History className="w-4 h-4 text-[var(--accent)]" />
             <h2 className="text-[15px] font-semibold">
-              History ({commitsList.length} commit{commitsList.length === 1 ? '' : 's'})
+              History ({db.meta?.lastCommitSeq ?? commitsList.length} commit
+              {(db.meta?.lastCommitSeq ?? commitsList.length) === 1 ? '' : 's'})
             </h2>
           </div>
-          <span className="text-[13px] text-[var(--text-muted)]">
-            Append-only · enforced by database rules
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[13px] text-[var(--text-muted)]">
+              Append-only · enforced by database rules
+            </span>
+            <Button
+              size="sm"
+              onClick={() => {
+                const next = !showHistory;
+                setShowHistory(next);
+                if (next && !historyLoaded) {
+                  void loadHistoryPage(30, true);
+                }
+              }}
+            >
+              {showHistory ? 'Hide history' : 'Open history'}
+            </Button>
+          </div>
         </div>
 
-        {commitsList.length === 0 ? (
-          <p className="text-[13px] text-[var(--text-muted)]">
-            No commits recorded yet. Every change creates an immutable entry here.
-          </p>
-        ) : (
-          <div className="divide-y divide-[var(--border)] max-h-80 overflow-y-auto text-[13px]">
-            {commitsList.map((c) => {
-              return (
-                <div
-                  key={c.id}
-                  className="py-2.5 flex flex-wrap items-center justify-between gap-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="font-medium truncate">
-                      <span className="text-[var(--text-muted)] tabular mr-1.5">#{c.seq}</span>
-                      {c.message}
-                    </div>
-                    <div className="text-[var(--text-muted)] tabular">
-                      {new Date(c.time).toLocaleString()} · {c.device}
-                      {(c.diffs?.length || Object.keys(c.after || {}).length) > 0 &&
-                        ` · ${c.diffs?.length || Object.keys(c.after || {}).length} path(s)`}
-                      {c.snapshot && ' · snapshot'}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        setPreviewFullState(false);
-                        setPreviewCommitId(c.id);
-                      }}
-                    >
-                      Preview
-                    </Button>
-                    <Button
-                      size="sm"
-                      onClick={() =>
-                        void restoreToCommit(c.id)
-                          .then(() =>
-                            showToast(`Restored to #${c.seq} (added new commit)`, {
-                              tone: 'success',
-                            })
-                          )
-                          .catch((err) =>
-                            showToast(
-                              err instanceof Error ? err.message : 'Restore failed',
-                              { tone: 'error' }
-                            )
-                          )
-                      }
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" /> Restore
-                    </Button>
-                  </div>
+        {showHistory && (
+          <>
+            {historyLoading && commitsList.length === 0 ? (
+              <p className="text-[13px] text-[var(--text-muted)]">Loading history…</p>
+            ) : commitsList.length === 0 ? (
+              <p className="text-[13px] text-[var(--text-muted)]">
+                No commits recorded yet. Every change creates an immutable entry here.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                <div className="divide-y divide-[var(--border)] max-h-80 overflow-y-auto text-[13px]">
+                  {commitsList.map((c) => {
+                    return (
+                      <div
+                        key={c.id}
+                        className="py-2.5 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium truncate">
+                            <span className="text-[var(--text-muted)] tabular mr-1.5">#{c.seq}</span>
+                            {c.message}
+                          </div>
+                          <div className="text-[var(--text-muted)] tabular">
+                            {new Date(c.time).toLocaleString()} · {c.device}
+                            {(c.diffs?.length || Object.keys(c.after || {}).length) > 0 &&
+                              ` · ${c.diffs?.length || Object.keys(c.after || {}).length} path(s)`}
+                            {c.snapshot && ' · snapshot'}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setPreviewFullState(false);
+                              setPreviewCommitId(c.id);
+                            }}
+                          >
+                            Preview
+                          </Button>
+                          <Button
+                            size="sm"
+                            onClick={() =>
+                              void restoreToCommit(c.id)
+                                .then(() =>
+                                  showToast(`Restored to #${c.seq} (added new commit)`, {
+                                    tone: 'success',
+                                  })
+                                )
+                                .catch((err) =>
+                                  showToast(
+                                    err instanceof Error ? err.message : 'Restore failed',
+                                    { tone: 'error' }
+                                  )
+                                )
+                            }
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" /> Restore
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              );
-            })}
-          </div>
+                {hasMoreHistory && (
+                  <Button
+                    size="sm"
+                    disabled={historyLoading}
+                    onClick={() => void loadHistoryPage(30, false)}
+                  >
+                    {historyLoading ? 'Loading…' : 'Load older (30)'}
+                  </Button>
+                )}
+              </div>
+            )}
+          </>
         )}
       </section>
 

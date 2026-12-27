@@ -192,7 +192,7 @@ test.describe('Placement 2027 Comprehensive Stress Test', () => {
     await expect(page.getByText('Handled Prod Bug')).toBeVisible();
 
     // Verify save-status badge reflects Saved & inspect populated Today at 1440px and 380px (light & dark)
-    await page.goto('/');
+    await page.getByRole('link', { name: 'Today' }).first().click();
     await page.getByLabel('Select date').fill('2027-01-01');
     await expect(page.getByTestId('save-status')).toContainText(/Saved/);
     for (const vp of [
@@ -228,7 +228,8 @@ test.describe('Placement 2027 Comprehensive Stress Test', () => {
     expect(activeTag.length).toBeGreaterThan(0);
 
     // 8. Immutable History in Settings: Preview shows diff only, toggle to full state, & Restore
-    await page.goto('/settings');
+    await page.locator('a[href="/settings"]').first().click();
+    await page.getByRole('button', { name: 'Open history' }).click();
     await page.getByRole('button', { name: 'Preview' }).first().click();
     await expect(page.getByText(/Changes made \(/)).toBeVisible();
     await page.getByRole('button', { name: 'Show full state' }).click();

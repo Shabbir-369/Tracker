@@ -14,7 +14,17 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
-import { onValue, ref, set, update, get } from 'firebase/database';
+import {
+  onValue,
+  ref,
+  set,
+  update,
+  get,
+  query,
+  orderByKey,
+  limitToLast,
+  endBefore,
+} from 'firebase/database';
 import type { PlanChange, PlanSeed } from '../types/plan';
 import type {
   CommitEntry,
@@ -58,8 +68,21 @@ import {
   buildCommitUpdate,
   computeStateDigest,
   reconstructStateAtCommit,
+  stripCommitsForLocalStorage,
   stripUndefined,
 } from './commits';
+
+const WORKING_DB_KEYS = [
+  'schemaVersion',
+  'curriculum',
+  'sessions',
+  'activeTimer',
+  'settings',
+  'meta',
+  'plan',
+  'daily',
+  'logs',
+] as const;
 
 const LOCAL_DB_KEY = 'placement_local_db_v1';
 const LOCAL_MIGRATED_FLAG = 'placement_local_migrated_uid_v1';
@@ -73,6 +96,7 @@ function loadLocalDb(): UserDatabase {
     return {
       ...base,
       ...parsed,
+      meta: { ...(parsed.meta || {}), lastSnapshotTime: undefined },
       settings: { ...base.settings, ...(parsed.settings || {}) },
       plan: { ...base.plan, ...(parsed.plan || {}) },
       logs: { ...base.logs, ...(parsed.logs || {}) },
@@ -84,7 +108,7 @@ function loadLocalDb(): UserDatabase {
 
 function saveLocalDb(db: UserDatabase): void {
   try {
-    window.localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(db));
+    window.localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(stripCommitsForLocalStorage(db)));
   } catch {
     // ignore storage quota errors
   }
@@ -102,6 +126,11 @@ export interface TrackerContextValue {
   saveState: SaveState;
   lastSaveError: string | null;
   db: UserDatabase;
+  historyCommits: Record<string, CommitEntry>;
+  historyLoaded: boolean;
+  hasMoreHistory: boolean;
+  historyLoading: boolean;
+  loadHistoryPage: (limit?: number, reset?: boolean) => Promise<void>;
   displayName: string;
   passingYear: number;
   effectivePlan: PlanSeed | null;
@@ -188,6 +217,10 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
   const [migratedCount, setMigratedCount] = useState<number>(0);
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [lastSaveError, setLastSaveError] = useState<string | null>(null);
+  const [historyCommits, setHistoryCommits] = useState<Record<string, CommitEntry>>({});
+  const [historyLoaded, setHistoryLoaded] = useState<boolean>(false);
+  const [hasMoreHistory, setHasMoreHistory] = useState<boolean>(false);
+  const [historyLoading, setHistoryLoading] = useState<boolean>(false);
 
   useEffect(() => {
     (
@@ -278,8 +311,18 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const snap = await get(ref(clients.db, `users/${user.uid}`));
-      const remote = (snap.val() as Partial<UserDatabase> | null) || {};
+      const [sessSnap, planSnap, dailySnap, timerSnap] = await Promise.all([
+        get(ref(clients.db, `users/${user.uid}/sessions`)),
+        get(ref(clients.db, `users/${user.uid}/plan`)),
+        get(ref(clients.db, `users/${user.uid}/daily`)),
+        get(ref(clients.db, `users/${user.uid}/activeTimer`)),
+      ]);
+      const remote: Partial<UserDatabase> = {
+        sessions: (sessSnap.val() as UserDatabase['sessions']) || {},
+        plan: (planSnap.val() as UserDatabase['plan']) || { base: null, changes: {} },
+        daily: (dailySnap.val() as UserDatabase['daily']) || {},
+        activeTimer: (timerSnap.val() as UserDatabase['activeTimer']) || null,
+      };
       const patches: Record<string, unknown> = {};
       let moved = 0;
 
@@ -327,29 +370,48 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     void migrateLocalToFirebase();
   }, [clients, user]);
 
+  // Subscribe ONLY to working state nodes on open (never download commits/ or history/)
   useEffect(() => {
     if (!clients || !user) return;
     setRemoteLoaded(false);
-    const userRef = ref(clients.db, `users/${user.uid}`);
-    const unsub = onValue(userRef, (snap) => {
-      const val = snap.val() as Partial<UserDatabase> | null;
-      const base = createEmptyDatabase();
-      if (!val) {
-        setDb(base);
-        setRemoteLoaded(true);
-        return;
-      }
-      setDb({
-        ...base,
-        ...val,
-        settings: { ...base.settings, ...(val.settings || {}) },
-        plan: { ...base.plan, ...(val.plan || {}) },
-        logs: { ...base.logs, ...(val.logs || {}) },
+    setHistoryCommits({});
+    setHistoryLoaded(false);
+    setHasMoreHistory(false);
+    const loadedKeys = new Set<string>();
+    const unsubs: (() => void)[] = [];
+
+    for (const key of WORKING_DB_KEYS) {
+      const childRef = ref(clients.db, `users/${user.uid}/${key}`);
+      const unsub = onValue(childRef, (snap) => {
+        const val = snap.val();
+        setDb((prev) => {
+          const empty = createEmptyDatabase();
+          const next = { ...prev };
+          if (key === 'schemaVersion') {
+            next.schemaVersion = typeof val === 'number' ? val : empty.schemaVersion;
+          } else if (key === 'settings') {
+            next.settings = { ...empty.settings, ...(val || {}) };
+          } else if (key === 'plan') {
+            next.plan = { ...empty.plan, ...(val || {}) };
+          } else if (key === 'logs') {
+            next.logs = { ...empty.logs, ...(val || {}) };
+          } else if (key === 'activeTimer') {
+            next.activeTimer = val ?? null;
+          } else if (key === 'curriculum' || key === 'sessions' || key === 'meta' || key === 'daily') {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            (next as any)[key] = val || {};
+          }
+          return next;
+        });
+        loadedKeys.add(key);
+        if (loadedKeys.size === WORKING_DB_KEYS.length) {
+          setRemoteLoaded(true);
+        }
       });
-      setRemoteLoaded(true);
-    });
+      unsubs.push(unsub);
+    }
     void flushQueue();
-    return () => unsub();
+    return () => unsubs.forEach((u) => u());
   }, [clients, user, flushQueue]);
 
   useEffect(() => {
@@ -420,7 +482,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       opts: { forceSnapshot?: boolean; mutationId?: string } = {}
     ) => {
       const prevDb = db;
-      const { nextDb, rtdbPatches } = buildCommitUpdate(prevDb, message, patches, {
+      const { nextDb, commitEntry, rtdbPatches } = buildCommitUpdate(prevDb, message, patches, {
         forceSnapshot: opts.forceSnapshot,
       });
       if (mode === 'local') {
@@ -436,7 +498,13 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
           setLastSaveError(msg);
           throw new Error(msg);
         }
-        setDb(nextDb);
+        // Keep runtime db light (without growing unbounded commits map)
+        const { commits: _omit, ...lightNext } = nextDb;
+        void _omit;
+        setDb(lightNext as UserDatabase);
+        if (historyLoaded) {
+          setHistoryCommits((prev) => ({ ...prev, [commitEntry.id]: commitEntry }));
+        }
         try {
           await applyPatches(rtdbPatches, opts.mutationId);
         } catch (err) {
@@ -445,18 +513,18 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [db, mode, user, applyPatches]
+    [db, mode, user, historyLoaded, applyPatches]
   );
 
   // Detect external edits (e.g. Firebase Console) or missing baseline snapshot ONLY after remoteLoaded
   useEffect(() => {
     if (authLoading || !remoteLoaded) return;
     if (mode === 'firebase' && !user) return;
-    const commitsCount = Object.keys(db.commits || {}).length;
+    const hasCommits = (db.meta?.lastCommitSeq || 0) > 0 || Object.keys(db.commits || {}).length > 0;
     const currentDigest = computeStateDigest(db);
     const savedDigest = db.meta?.lastCommitDigest;
 
-    if (commitsCount === 0 && (Object.keys(db.sessions || {}).length > 0 || !!db.plan?.base)) {
+    if (!hasCommits && (Object.keys(db.sessions || {}).length > 0 || !!db.plan?.base)) {
       void commitMutation('Baseline snapshot', {}, { forceSnapshot: true });
     } else if (savedDigest && savedDigest !== currentDigest) {
       void commitMutation(
@@ -465,7 +533,43 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         { forceSnapshot: true }
       );
     }
-  }, [authLoading, remoteLoaded, mode, user, db.meta?.lastCommitDigest]);
+  }, [authLoading, remoteLoaded, mode, user, db.meta?.lastCommitDigest, db.meta?.lastCommitSeq]);
+
+  const loadHistoryPage = useCallback(
+    async (limit = 30, reset = false) => {
+      if (mode === 'local') {
+        setHistoryCommits(db.commits || {});
+        setHistoryLoaded(true);
+        setHasMoreHistory(false);
+        return;
+      }
+      if (!clients || !user) return;
+      setHistoryLoading(true);
+      try {
+        const commitsRef = ref(clients.db, `users/${user.uid}/commits`);
+        const loadedKeys = reset ? [] : Object.keys(historyCommits).sort();
+        const oldestKey = loadedKeys[0];
+        const q = oldestKey
+          ? query(commitsRef, orderByKey(), endBefore(oldestKey), limitToLast(limit + 1))
+          : query(commitsRef, orderByKey(), limitToLast(limit + 1));
+        const snap = await get(q);
+        const raw = (snap.val() as Record<string, CommitEntry> | null) || {};
+        const sortedKeys = Object.keys(raw).sort();
+        const hasMore = sortedKeys.length > limit;
+        const pageKeys = hasMore ? sortedKeys.slice(1) : sortedKeys;
+        const pageEntries: Record<string, CommitEntry> = {};
+        for (const k of pageKeys) {
+          pageEntries[k] = raw[k]!;
+        }
+        setHistoryCommits((prev) => (reset ? pageEntries : { ...prev, ...pageEntries }));
+        setHasMoreHistory(hasMore);
+        setHistoryLoaded(true);
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    [mode, db.commits, clients, user, historyCommits]
+  );
 
   const signInWithGoogle = useCallback(async () => {
     if (!clients) return;
@@ -681,11 +785,32 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
 
   const restoreToCommit = useCallback(
     async (commitId: string) => {
-      const reconstructed = reconstructStateAtCommit(db.commits, commitId);
+      let pool: Record<string, CommitEntry> =
+        mode === 'firebase' ? { ...historyCommits } : { ...(db.commits || {}) };
+      const fallbacks = { planBase: db.plan.base, curriculum: db.curriculum };
+      let reconstructed = reconstructStateAtCommit(pool, commitId, fallbacks);
+
+      if (!reconstructed && mode === 'firebase' && clients && user) {
+        const commitsRef = ref(clients.db, `users/${user.uid}/commits`);
+        let beforeKey: string | undefined = Object.keys(pool).sort()[0];
+        for (let page = 0; page < 20 && !reconstructed; page++) {
+          const q = beforeKey
+            ? query(commitsRef, orderByKey(), endBefore(beforeKey), limitToLast(30))
+            : query(commitsRef, orderByKey(), limitToLast(30));
+          const snap = await get(q);
+          const batch = (snap.val() as Record<string, CommitEntry> | null) || {};
+          const keys = Object.keys(batch).sort();
+          if (keys.length === 0) break;
+          pool = { ...pool, ...batch };
+          reconstructed = reconstructStateAtCommit(pool, commitId, fallbacks);
+          beforeKey = keys[0];
+        }
+      }
+
       if (!reconstructed) {
         throw new Error('Could not reconstruct state for that commit.');
       }
-      const targetCommit = db.commits?.[commitId];
+      const targetCommit = pool[commitId];
       const patches: Record<string, unknown> = {
         curriculum: reconstructed.curriculum ?? {},
         sessions: reconstructed.sessions ?? {},
@@ -696,11 +821,10 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       };
       await commitMutation(
         `Restore to #${targetCommit?.seq ?? '?'} (${targetCommit?.message ?? commitId})`,
-        patches,
-        { forceSnapshot: true }
+        patches
       );
     },
-    [db.commits, db.settings, commitMutation]
+    [mode, historyCommits, db.commits, db.plan.base, db.curriculum, db.settings, clients, user, commitMutation]
   );
 
   const duplicateGroups = useMemo(
@@ -737,7 +861,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         'plan/base': parsed,
       };
       if (updatedCurriculum) patches['curriculum'] = updatedCurriculum;
-      await commitMutation('Import plan-seed.json', patches, { forceSnapshot: true });
+      await commitMutation('Import plan-seed.json', patches);
     },
     [db.curriculum, db.settings.statuses, commitMutation]
   );
@@ -1122,6 +1246,11 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     saveState,
     lastSaveError,
     db,
+    historyCommits,
+    historyLoaded,
+    hasMoreHistory,
+    historyLoading,
+    loadHistoryPage,
     displayName,
     passingYear,
     effectivePlan,
