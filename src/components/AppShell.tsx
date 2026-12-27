@@ -48,6 +48,8 @@ export function AppShell({ children, onOpenLogSheet, onOpenSearch }: AppShellPro
     connected,
     pendingQueueCount,
     db,
+    displayName,
+    passingYear,
     signInWithGoogle,
     toggleTimerPause,
     discardTimer,
@@ -106,7 +108,14 @@ export function AppShell({ children, onOpenLogSheet, onOpenSearch }: AppShellPro
       {/* Desktop Narrow Sidebar */}
       <aside className="hidden md:flex md:w-56 md:shrink-0 md:flex-col md:sticky md:top-0 md:h-screen border-r border-[var(--border)] bg-[var(--surface)]">
         <div className="px-4 py-4 border-b border-[var(--border)] flex items-center justify-between">
-          <span className="text-[15px] font-semibold tracking-tight">Placement 2027</span>
+          <div className="min-w-0">
+            <div className="text-[15px] font-semibold tracking-tight truncate">
+              {displayName || 'Placement 2027'}
+            </div>
+            <div className="text-[13px] text-[var(--text-muted)] tabular">
+              Class of {passingYear}
+            </div>
+          </div>
           <button
             type="button"
             onClick={toggleTheme}

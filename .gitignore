@@ -4,6 +4,8 @@ dist/
 .env.local
 .env.*.local
 *.local
-plan-seed.json
-*.docx
+*.pem
+*.key
+*serviceAccount*.json
+*_PROMPT.md
 .DS_Store

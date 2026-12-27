@@ -166,6 +166,10 @@ export interface LogsCollection {
 }
 
 export interface UserSettings {
+  profile?: {
+    name: string;
+    passingYear: number;
+  };
   statuses: ProblemStatus[];
   statusSemantics: Record<string, StatusSemantic>;
   thresholds: {

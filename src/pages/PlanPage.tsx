@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Edit2, ExternalLink, Plus } from 'lucide-react';
 import { useTracker } from '../data/repository';
+import { formatPlanTitle } from '../data/backup';
 import { todayIST } from '../engine/dates';
 import { Button } from '../ui/Button';
 import { Input, Select, Textarea } from '../ui/Input';
@@ -10,7 +11,7 @@ import { EmptyState } from '../ui/EmptyState';
 import { useToast } from '../ui/Toast';
 
 export function PlanPage() {
-  const { db, effectivePlan, addPlanChange, upsertLog } = useTracker();
+  const { db, displayName, effectivePlan, addPlanChange, upsertLog } = useTracker();
   const { showToast } = useToast();
   const today = todayIST();
 
@@ -104,7 +105,9 @@ export function PlanPage() {
     <div className="space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[var(--border)]">
         <div>
-          <h1 className="text-[24px] font-semibold tracking-tight">Plan</h1>
+          <h1 className="text-[24px] font-semibold tracking-tight">
+            {formatPlanTitle(effectivePlan.title, displayName)}
+          </h1>
           <p className="text-[13px] text-[var(--text-muted)]">
             Targets, dates, document sections, interview bank, and resources.
           </p>

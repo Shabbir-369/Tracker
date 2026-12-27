@@ -4,6 +4,7 @@ import { useTracker } from '../data/repository';
 import {
   exportDatabaseJson,
   exportSessionsCsv,
+  formatPlanTitle,
   runDataAudit,
   type DataAuditReport,
 } from '../data/backup';
@@ -21,6 +22,8 @@ export function SettingsPage() {
     pendingQueueCount,
     migratedCount,
     db,
+    displayName,
+    passingYear,
     effectivePlan,
     duplicateGroups,
     signInWithGoogle,
@@ -37,6 +40,8 @@ export function SettingsPage() {
   } = useTracker();
   const { showToast } = useToast();
 
+  const [profileName, setProfileName] = useState(db.settings.profile?.name || '');
+  const [profileYear, setProfileYear] = useState(String(passingYear));
   const [devPlaylist, setDevPlaylist] = useState(db.settings.links.devPlaylist);
   const [dsaSheet, setDsaSheet] = useState(db.settings.links.dsaSheet);
   const [hintTarget, setHintTarget] = useState(
@@ -65,7 +70,7 @@ export function SettingsPage() {
   };
 
   const handleExportJson = () => {
-    const blob = new Blob([exportDatabaseJson(db)], { type: 'application/json' });
+    const blob = new Blob([exportDatabaseJson(db, displayName)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -121,6 +126,46 @@ export function SettingsPage() {
           Account, plan import, backups, statuses, and data tools.
         </p>
       </header>
+
+      {/* Profile */}
+      <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-3">
+        <h2 className="text-[15px] font-semibold">Profile</h2>
+        <div className="grid sm:grid-cols-2 gap-3">
+          <label className="space-y-1 block">
+            <span className="text-[13px] text-[var(--text-muted)]">
+              Name (falls back to Google account name if empty)
+            </span>
+            <Input
+              placeholder={user?.displayName || 'Your name'}
+              value={profileName}
+              onChange={(e) => setProfileName(e.target.value)}
+            />
+          </label>
+          <label className="space-y-1 block">
+            <span className="text-[13px] text-[var(--text-muted)]">Passing year</span>
+            <Input
+              type="number"
+              min={2024}
+              max={2035}
+              value={profileYear}
+              onChange={(e) => setProfileYear(e.target.value)}
+            />
+          </label>
+        </div>
+        <Button
+          size="sm"
+          onClick={() =>
+            void updateSettings({
+              profile: {
+                name: profileName.trim(),
+                passingYear: Number(profileYear) || 2028,
+              },
+            }).then(() => showToast('Profile saved', { tone: 'success' }))
+          }
+        >
+          Save profile
+        </Button>
+      </section>
 
       {/* Account & Mode Status */}
       <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-3">
@@ -193,7 +238,7 @@ export function SettingsPage() {
         <h2 className="text-[15px] font-semibold">Plan & backups</h2>
         <p className="text-[13px] text-[var(--text-muted)]">
           {effectivePlan
-            ? `Loaded: ${effectivePlan.title} (${effectivePlan.weeks.length} weeks)`
+            ? `Loaded: ${formatPlanTitle(effectivePlan.title, displayName)} (${effectivePlan.weeks.length} weeks)`
             : 'No plan loaded. Import plan-seed.json.'}
         </p>
         <div className="flex flex-wrap gap-2">

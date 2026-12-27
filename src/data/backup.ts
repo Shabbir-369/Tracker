@@ -21,6 +21,10 @@ export function createEmptyDatabase(): UserDatabase {
     history: {},
     activeTimer: null,
     settings: {
+      profile: {
+        name: '',
+        passingYear: 2028,
+      },
       statuses: [
         'Not Touched',
         'Attempted',
@@ -94,11 +98,24 @@ export function validatePlanSeed(raw: unknown): PlanSeed {
   return obj as PlanSeed;
 }
 
-export function exportDatabaseJson(db: UserDatabase): string {
+export function formatPlanTitle(rawTitle: string, displayName: string): string {
+  const cleaned = rawTitle.replace(/^Movie[’']s\s+/i, '');
+  if (!displayName.trim()) {
+    return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+  }
+  return `${displayName.trim()}’s ${cleaned}`;
+}
+
+export function exportDatabaseJson(db: UserDatabase, displayName = ''): string {
+  const passingYear = db.settings.profile?.passingYear || 2028;
   return JSON.stringify(
     {
       version: 2,
       exportedAt: new Date().toISOString(),
+      profile: {
+        name: displayName || db.settings.profile?.name || '',
+        passingYear,
+      },
       ...db,
     },
     null,

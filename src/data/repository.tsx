@@ -87,6 +87,8 @@ export interface TrackerContextValue {
   pendingQueueCount: number;
   migratedCount: number;
   db: UserDatabase;
+  displayName: string;
+  passingYear: number;
   effectivePlan: PlanSeed | null;
   duplicateGroups: DuplicateGroup[];
   signInWithGoogle: () => Promise<void>;
@@ -946,6 +948,10 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
 
   void summarizeProblemSessions;
 
+  const displayName =
+    db.settings.profile?.name?.trim() || user?.displayName?.trim() || '';
+  const passingYear = db.settings.profile?.passingYear || 2028;
+
   const value: TrackerContextValue = {
     mode,
     user,
@@ -954,6 +960,8 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     pendingQueueCount,
     migratedCount,
     db,
+    displayName,
+    passingYear,
     effectivePlan,
     duplicateGroups,
     signInWithGoogle,

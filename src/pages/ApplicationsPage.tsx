@@ -19,24 +19,27 @@ const STAGES: { key: ApplicationStage; label: string }[] = [
   { key: 'rejected', label: 'Rejected' },
 ];
 
-const COLD_EMAIL_TEMPLATE = `Subject: B.Tech CSE '27 (8+ CGPA, CodeSprint'26 winner) — SWE Intern / SDE-1
+export function ApplicationsPage() {
+  const { db, displayName, passingYear, upsertLog, deleteLog } = useTracker();
+  const { showToast } = useToast();
+  const today = todayIST();
+  const followUpDays = db.settings.thresholds.followUpDays || 5;
+
+  const senderName = displayName || '[Your Name]';
+  const shortYear = String(passingYear).slice(-2);
+
+  const coldEmailTemplate = `Subject: B.Tech CSE '${shortYear} ([CGPA], [Notable Achievement]) — SWE Intern / SDE-1
 
 Hi [Name],
 
-I'm Movie, a pre-final year CSE student (8+ CGPA, 450+ DSA in C++, MERN stack). I recently won CodeSprint'26 and shipped [Project Name] ([Live Link]).
+I'm ${senderName}, a pre-final year CSE student (${passingYear} grad, [CGPA], 450+ DSA in C++, MERN stack). I recently shipped [Project Name] ([Live Link]).
 
 I noticed [Company] is hiring for [Role]. I'd love 15 minutes or a referral if my background fits—my resume is attached.
 
 Best,
-Movie`;
+${senderName}`;
 
-const REFERRAL_TEMPLATE = `Hi [Name], hope you're doing well! I'm applying for [Role] ([Job ID/Link]) at [Company]. I'm a 2027 CSE grad (8+ CGPA, CodeSprint'26 winner, C++ DSA + MERN). Here is my live project: [Live Link]. If you're open to referring me, I'd really appreciate it.`;
-
-export function ApplicationsPage() {
-  const { db, upsertLog, deleteLog } = useTracker();
-  const { showToast } = useToast();
-  const today = todayIST();
-  const followUpDays = db.settings.thresholds.followUpDays || 5;
+  const referralTemplate = `Hi [Name], hope you're doing well! I'm applying for [Role] ([Job ID/Link]) at [Company]. I'm a ${passingYear} CSE grad ([CGPA], C++ DSA + MERN). Here is my live project: [Live Link]. If you're open to referring me, I'd really appreciate it.`;
 
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState('');
@@ -279,7 +282,7 @@ export function ApplicationsPage() {
             <h2 className="text-[15px] font-medium">Cold email (&lt;120 words)</h2>
             <Button
               size="sm"
-              onClick={() => void copyTemplate('cold', COLD_EMAIL_TEMPLATE)}
+              onClick={() => void copyTemplate('cold', coldEmailTemplate)}
             >
               {copiedKey === 'cold' ? (
                 <>
@@ -293,7 +296,7 @@ export function ApplicationsPage() {
             </Button>
           </div>
           <pre className="text-[13px] text-[var(--text-muted)] whitespace-pre-wrap font-sans">
-            {COLD_EMAIL_TEMPLATE}
+            {coldEmailTemplate}
           </pre>
         </section>
 
@@ -302,7 +305,7 @@ export function ApplicationsPage() {
             <h2 className="text-[15px] font-medium">Referral message</h2>
             <Button
               size="sm"
-              onClick={() => void copyTemplate('ref', REFERRAL_TEMPLATE)}
+              onClick={() => void copyTemplate('ref', referralTemplate)}
             >
               {copiedKey === 'ref' ? (
                 <>
@@ -316,7 +319,7 @@ export function ApplicationsPage() {
             </Button>
           </div>
           <pre className="text-[13px] text-[var(--text-muted)] whitespace-pre-wrap font-sans">
-            {REFERRAL_TEMPLATE}
+            {referralTemplate}
           </pre>
         </section>
       </div>
