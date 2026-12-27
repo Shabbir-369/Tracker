@@ -880,6 +880,8 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
                                         indexed?.subtopicName || 'Plan Additions',
                                       problemName: indexed?.problem.name || prob.slug,
                                       link: prob.url,
+                                      taskId: task.id,
+                                      date: selectedDate,
                                       estimateMinutes: 25,
                                     }).catch((err) =>
                                       showToast(
@@ -900,6 +902,7 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
                                     onOpenLogSheet({
                                       kind: 'dsa',
                                       date: selectedDate,
+                                      taskId: task.id,
                                       problemId: indexed?.problemId || null,
                                       slug,
                                       problemName: indexed?.problem.name || prob.slug,

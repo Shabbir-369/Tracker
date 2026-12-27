@@ -81,4 +81,37 @@ test.describe('Phase B broken controls', () => {
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByText('Logged')).toBeVisible();
   });
+
+  test('B4: expanded sub-problem Play keeps taskId and date', async ({ page }) => {
+    await page.goto('/settings');
+    await page
+      .locator('input[type="file"]')
+      .first()
+      .setInputFiles(path.resolve(process.cwd(), 'plan-seed.json'));
+    await expect(page.getByText('plan-seed.json imported')).toBeVisible();
+
+    await page.getByRole('link', { name: 'Today' }).first().click();
+    await page.getByLabel('Select date').fill('2027-01-01');
+    await page.getByRole('button', { name: 'New problems (0 of 2) 95m' }).click();
+
+    // Expanded sub-row Play button for Add Two Integers
+    await page
+      .locator('a[href*="add-two-integers"]')
+      .locator('../..')
+      .getByTitle('Start timer')
+      .click();
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+
+    const activeTimer = await page.evaluate(() => {
+      const raw = window.localStorage.getItem('placement_local_db_v1');
+      return raw ? JSON.parse(raw).activeTimer : null;
+    });
+    expect(activeTimer?.taskId).toBe('2027-01-01_dsa_new');
+    expect(activeTimer?.date).toBe('2027-01-01');
+
+    // Stopping timer opens Complete session with Date = 2027-01-01
+    await page.getByRole('button', { name: 'Stop', exact: true }).click();
+    await expect(page.getByText('Complete session')).toBeVisible();
+    await expect(page.getByLabel('Date', { exact: true })).toHaveValue('2027-01-01');
+  });
 });
