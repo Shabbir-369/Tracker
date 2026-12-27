@@ -117,30 +117,30 @@ async function main() {
   );
   assert.equal(overwriteHist.ok, false, 'Overwrite session history before unlock must be denied');
 
-  // 6. Reject absurdly long unlock window (> 10 min)
+  // 6. Reject forged future unlock timestamp
   const badUnlock = await req(
     'PUT',
-    '/users/alice/meta/historyUnlockUntil',
+    '/users/alice/meta/historyUnlockAt',
     Date.now() + 999_999_999,
     alice
   );
-  assert.equal(badUnlock.ok, false, 'Unlock window > 10 minutes must be rejected');
+  assert.equal(badUnlock.ok, false, 'Forged future historyUnlockAt must be rejected');
 
-  // 7. JSON editor unlocks (sets 5-min window), edits commit history, and re-locks atomically
+  // 7. JSON editor unlocks using RTDB serverTimestamp, edits commit history, and re-locks atomically
   const unlock = await req(
     'PUT',
-    '/users/alice/meta/historyUnlockUntil',
-    Date.now() + 300_000,
+    '/users/alice/meta/historyUnlockAt',
+    { '.sv': 'timestamp' },
     alice
   );
-  assert.equal(unlock.ok, true, `Valid unlock should succeed, got ${JSON.stringify(unlock)}`);
+  assert.equal(unlock.ok, true, `Server timestamp unlock should succeed, got ${JSON.stringify(unlock)}`);
 
   const editUnlocked = await req(
     'PATCH',
     '/users/alice',
     {
       'commits/c1': { id: 'c1', seq: 1, time: 1000, message: 'Edited via unlocked JSON editor' },
-      'meta/historyUnlockUntil': null,
+      'meta/historyUnlockAt': null,
     },
     alice
   );

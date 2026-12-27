@@ -20,8 +20,8 @@
         },
         "meta": {
           ".write": "auth != null && auth.uid === $uid",
-          "historyUnlockUntil": {
-            ".validate": "newData.isNumber() && newData.val() <= now + 600000"
+          "historyUnlockAt": {
+            ".validate": "newData.isNumber() && newData.val() <= now + 5000 && newData.val() >= now - 5000"
           }
         },
         "daily": {
@@ -43,13 +43,13 @@
         "history": {
           "$sessionId": {
             "$revId": {
-              ".write": "auth != null && auth.uid === $uid && (!data.exists() || root.child('users').child($uid).child('meta/historyUnlockUntil').val() > now)"
+              ".write": "auth != null && auth.uid === $uid && (!data.exists() || (root.child('users').child($uid).child('meta/historyUnlockAt').isNumber() && root.child('users').child($uid).child('meta/historyUnlockAt').val() + 600000 > now))"
             }
           }
         },
         "commits": {
           "$commitId": {
-            ".write": "auth != null && auth.uid === $uid && (!data.exists() || root.child('users').child($uid).child('meta/historyUnlockUntil').val() > now)"
+            ".write": "auth != null && auth.uid === $uid && (!data.exists() || (root.child('users').child($uid).child('meta/historyUnlockAt').isNumber() && root.child('users').child($uid).child('meta/historyUnlockAt').val() + 600000 > now))"
           }
         }
       }

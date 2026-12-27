@@ -14,6 +14,35 @@ export function stripCommitsForLocalStorage(
   return rest;
 }
 
+export function stripSnapshotsForEditor(
+  commitsMap: Record<string, CommitEntry>
+): Record<string, Omit<CommitEntry, 'snapshot'>> {
+  const out: Record<string, Omit<CommitEntry, 'snapshot'>> = {};
+  for (const [cid, entry] of Object.entries(commitsMap || {})) {
+    if (!entry) continue;
+    const { snapshot: _s, ...withoutSnap } = entry;
+    void _s;
+    out[cid] = withoutSnap;
+  }
+  return out;
+}
+
+export function mergeEditedCommitsPreservingSnapshots(
+  prevCommits: Record<string, CommitEntry>,
+  editedCommits: Record<string, CommitEntry>
+): Record<string, CommitEntry> {
+  const out: Record<string, CommitEntry> = {};
+  for (const [cid, entry] of Object.entries(editedCommits || {})) {
+    if (!entry) continue;
+    const prevSnap = prevCommits?.[cid]?.snapshot;
+    out[cid] =
+      !entry.snapshot && prevSnap
+        ? { ...entry, snapshot: prevSnap }
+        : entry;
+  }
+  return out;
+}
+
 export function getDeviceLabel(): string {
   if (typeof navigator === 'undefined') return 'node';
   const ua = navigator.userAgent || '';

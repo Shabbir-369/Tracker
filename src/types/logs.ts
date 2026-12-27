@@ -230,7 +230,7 @@ export interface UserDatabase {
     lastCommitSeq?: number;
     lastSnapshotTime?: number;
     lastBackupAt?: number;
-    historyUnlockUntil?: number | null;
+    historyUnlockAt?: number | null;
     curriculumSource?: {
       source: string;
       totalProblems: number;

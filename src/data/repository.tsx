@@ -24,6 +24,7 @@ import {
   orderByKey,
   limitToLast,
   endBefore,
+  serverTimestamp,
 } from 'firebase/database';
 import type { PlanChange, PlanSeed } from '../types/plan';
 import type {
@@ -69,6 +70,7 @@ import { applySaveLog, applyUndoLog, makeId, type LogInput, type UndoToken } fro
 import {
   buildCommitUpdate,
   computeStateDigest,
+  mergeEditedCommitsPreservingSnapshots,
   reconstructStateAtCommit,
   stripCommitsForLocalStorage,
   stripUndefined,
@@ -132,7 +134,7 @@ export interface TrackerContextValue {
   historyLoaded: boolean;
   hasMoreHistory: boolean;
   historyLoading: boolean;
-  loadHistoryPage: (limit?: number, reset?: boolean) => Promise<void>;
+  loadHistoryPage: (limit?: number, reset?: boolean) => Promise<Record<string, CommitEntry>>;
   displayName: string;
   passingYear: number;
   effectivePlan: PlanSeed | null;
@@ -539,14 +541,15 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
   }, [authLoading, remoteLoaded, mode, user, db.meta?.lastCommitDigest, db.meta?.lastCommitSeq]);
 
   const loadHistoryPage = useCallback(
-    async (limit = 30, reset = false) => {
+    async (limit = 30, reset = false): Promise<Record<string, CommitEntry>> => {
       if (mode === 'local') {
-        setHistoryCommits(db.commits || {});
+        const localCommits = db.commits || {};
+        setHistoryCommits(localCommits);
         setHistoryLoaded(true);
         setHasMoreHistory(false);
-        return;
+        return localCommits;
       }
-      if (!clients || !user) return;
+      if (!clients || !user) return {};
       setHistoryLoading(true);
       try {
         const commitsRef = ref(clients.db, `users/${user.uid}/commits`);
@@ -564,9 +567,11 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         for (const k of pageKeys) {
           pageEntries[k] = raw[k]!;
         }
-        setHistoryCommits((prev) => (reset ? pageEntries : { ...prev, ...pageEntries }));
+        const merged = reset ? pageEntries : { ...historyCommits, ...pageEntries };
+        setHistoryCommits(merged);
         setHasMoreHistory(hasMore);
         setHistoryLoaded(true);
+        return merged;
       } finally {
         setHistoryLoading(false);
       }
@@ -981,7 +986,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       await commitMutation('Apply Curriculum JSON editor', {
         curriculum: curr,
         'meta/curriculumInitialized': true,
-        'meta/historyUnlockUntil': null,
+        'meta/historyUnlockAt': null,
       });
     },
     [commitMutation]
@@ -989,14 +994,16 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
 
   const setHistoryJsonUnlock = useCallback(
     async (unlocked: boolean) => {
-      const until = unlocked ? Date.now() + 300_000 : null;
       if (mode === 'local') {
+        const ts = unlocked ? Date.now() : null;
         commitLocal((prev) => ({
           ...prev,
-          meta: { ...prev.meta, historyUnlockUntil: until },
+          meta: { ...prev.meta, historyUnlockAt: ts },
         }));
       } else {
-        await applyPatches({ 'meta/historyUnlockUntil': until });
+        await applyPatches({
+          'meta/historyUnlockAt': unlocked ? serverTimestamp() : null,
+        });
       }
     },
     [mode, commitLocal, applyPatches]
@@ -1007,33 +1014,36 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       if (!commits || typeof commits !== 'object' || Array.isArray(commits)) {
         throw new Error('History commits JSON must be an object keyed by commit ID.');
       }
+      const prevPool = { ...(db.commits || {}), ...historyCommits };
+      const merged = mergeEditedCommitsPreservingSnapshots(prevPool, commits);
       if (mode === 'local') {
         commitLocal((prev) => ({
           ...prev,
-          commits,
-          meta: { ...prev.meta, historyUnlockUntil: null },
+          commits: merged,
+          meta: { ...prev.meta, historyUnlockAt: null },
         }));
+        setHistoryCommits(merged);
         return;
       }
       const patches: Record<string, unknown> = {
-        'meta/historyUnlockUntil': null,
+        'meta/historyUnlockAt': null,
       };
-      for (const oldId of Object.keys(db.commits || {})) {
-        if (!(oldId in commits)) {
+      for (const oldId of Object.keys(prevPool)) {
+        if (!(oldId in merged)) {
           patches[`commits/${oldId}`] = null;
         }
       }
-      for (const [cid, entry] of Object.entries(commits)) {
+      for (const [cid, entry] of Object.entries(merged)) {
         patches[`commits/${cid}`] = entry;
       }
+      setHistoryCommits(merged);
       setDb((prev) => ({
         ...prev,
-        commits,
-        meta: { ...prev.meta, historyUnlockUntil: null },
+        meta: { ...prev.meta, historyUnlockAt: null },
       }));
       await applyPatches(patches);
     },
-    [mode, db.commits, commitLocal, applyPatches]
+    [mode, db.commits, historyCommits, commitLocal, applyPatches]
   );
 
   const saveCurriculumNode = useCallback<TrackerContextValue['saveCurriculumNode']>(

@@ -1,4 +1,4 @@
-import { useMemo, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Upload, Download, Trash2, History, Lock, RotateCcw } from 'lucide-react';
 import { useTracker } from '../data/repository';
 import {
@@ -8,7 +8,7 @@ import {
   runDataAudit,
   type DataAuditReport,
 } from '../data/backup';
-import { reconstructStateAtCommit } from '../data/commits';
+import { reconstructStateAtCommit, stripSnapshotsForEditor } from '../data/commits';
 import { todayIST } from '../engine/dates';
 import type { StatusSemantic } from '../types/tracker';
 import type { CommitEntry } from '../types/logs';
@@ -90,6 +90,27 @@ export function SettingsPage() {
   const [showJsonEditor, setShowJsonEditor] = useState(false);
   const [jsonUnlocked, setJsonUnlocked] = useState(false);
   const [unlockPhrase, setUnlockPhrase] = useState('');
+  const unlockedRef = useRef(false);
+  unlockedRef.current = jsonUnlocked;
+
+  useEffect(() => {
+    if (!jsonUnlocked) return;
+    const timer = window.setTimeout(() => {
+      void setHistoryJsonUnlock(false);
+      setJsonUnlocked(false);
+      setShowJsonEditor(false);
+      showToast('JSON editor locked after 10 minutes');
+    }, 600_000);
+    return () => window.clearTimeout(timer);
+  }, [jsonUnlocked, setHistoryJsonUnlock, showToast]);
+
+  useEffect(() => {
+    return () => {
+      if (unlockedRef.current) {
+        void setHistoryJsonUnlock(false);
+      }
+    };
+  }, [setHistoryJsonUnlock]);
   const [auditReport, setAuditReport] = useState<DataAuditReport | null>(null);
   const [previewCommitId, setPreviewCommitId] = useState<string | null>(null);
   const [previewFullState, setPreviewFullState] = useState(false);
@@ -527,7 +548,15 @@ export function SettingsPage() {
                     variant={jsonTarget === 'commits' ? 'primary' : 'secondary'}
                     onClick={() => {
                       setJsonTarget('commits');
-                      setJsonText(JSON.stringify(db.commits || {}, null, 2));
+                      if (!historyLoaded) {
+                        void loadHistoryPage(30, true).then((loaded) =>
+                          setJsonText(JSON.stringify(stripSnapshotsForEditor(loaded), null, 2))
+                        );
+                      } else {
+                        setJsonText(
+                          JSON.stringify(stripSnapshotsForEditor(activeCommitsMap), null, 2)
+                        );
+                      }
                     }}
                   >
                     History (commits)

@@ -69,4 +69,30 @@ test.describe('Phase A3 & A4 UI safety guarantees', () => {
     await page.getByRole('button', { name: 'Confirm restore' }).click();
     await expect(page.getByText(/Restored to #/)).toBeVisible();
   });
+
+  test('A4: JSON editor omits snapshots and re-locks when leaving Settings', async ({
+    page,
+  }) => {
+    await page.goto('/settings');
+    await page
+      .locator('input[type="file"]')
+      .first()
+      .setInputFiles(path.resolve(process.cwd(), 'plan-seed.json'));
+    await expect(page.getByText('plan-seed.json imported')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Curriculum JSON editor' }).click();
+    await page.getByPlaceholder('UNLOCK').fill('UNLOCK');
+    await page.getByRole('button', { name: 'Unlock' }).click();
+    await page.getByRole('button', { name: 'History (commits)' }).click();
+
+    const text = await page.locator('textarea').inputValue();
+    expect(text.length).toBeGreaterThan(10);
+    expect(text).not.toContain('"snapshot"');
+
+    // Leave Settings -> returning should require UNLOCK again
+    await page.getByRole('link', { name: 'Today' }).first().click();
+    await page.locator('a[href="/settings"]').first().click();
+    await page.getByRole('button', { name: 'Curriculum JSON editor' }).click();
+    await expect(page.getByPlaceholder('UNLOCK')).toBeVisible();
+  });
 });
