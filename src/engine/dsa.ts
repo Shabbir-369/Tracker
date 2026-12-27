@@ -618,6 +618,54 @@ export interface DueResolveItem {
 const RESOLVE_INTERVALS = [3, 7, 21] as const;
 
 /**
+ * Counts problems eligible for re-solve on `dateKey` (any non-deleted problem
+ * with at least one session strictly before `dateKey`).
+ */
+export function countEligibleResolvesBeforeDate(
+  dateKey: string,
+  sessions: Record<string, SessionRecord>
+): number {
+  const prior = new Set<string>();
+  for (const s of Object.values(sessions || {})) {
+    if (!s || s.deletedAt || s.type !== 'problem' || !s.problemId) continue;
+    if (toISTDateKey(Number(s.startedAt)) < dateKey) {
+      prior.add(s.problemId);
+    }
+  }
+  return prior.size;
+}
+
+/**
+ * Counts Sunday re-solve attempts and successes on `checkDate` (strictly for
+ * problems that already existed in sessions before `checkDate`).
+ */
+export function countSundayResolveAttempts(
+  checkDate: string,
+  sessions: Record<string, SessionRecord>,
+  semantics: Record<string, StatusSemantic>
+): { attemptedCount: number; succeededCount: number } {
+  const priorIds = new Set<string>();
+  for (const s of Object.values(sessions || {})) {
+    if (!s || s.deletedAt || s.type !== 'problem' || !s.problemId) continue;
+    if (toISTDateKey(Number(s.startedAt)) < checkDate) {
+      priorIds.add(s.problemId);
+    }
+  }
+  const attempted = new Set<string>();
+  const succeeded = new Set<string>();
+  for (const s of Object.values(sessions || {})) {
+    if (!s || s.deletedAt || s.type !== 'problem' || !s.problemId) continue;
+    if (toISTDateKey(Number(s.startedAt)) !== checkDate) continue;
+    if (!priorIds.has(s.problemId)) continue;
+    attempted.add(s.problemId);
+    if (isCountedSolved(s.status, semantics)) {
+      succeeded.add(s.problemId);
+    }
+  }
+  return { attemptedCount: attempted.size, succeededCount: succeeded.size };
+}
+
+/**
  * Computes problems due for spaced re-solve on `dateKey` (IST):
  * - Failed (semantics: `attempted` or `revisit`): due next day (+1)
  * - Solved: spaced at +3, +7, and +21 days from first solve
@@ -627,7 +675,7 @@ export function getDueResolves(
   sessions: Record<string, SessionRecord>,
   semantics: Record<string, StatusSemantic>
 ): DueResolveItem[] {
-  const summaries = summarizeProblemSessions(sessions, semantics);
+  const summaries = summarizeProblemSessions(sessions, semantics, dateKey);
   const due: DueResolveItem[] = [];
 
   for (const summary of summaries.values()) {

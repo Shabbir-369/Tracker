@@ -8,7 +8,7 @@ import {
   isWeekendIST,
   toISTDateKey,
 } from './dates';
-import { countDsaActivityOnDate } from './dsa';
+import { countDsaActivityOnDate, countEligibleResolvesBeforeDate } from './dsa';
 import { findCalendarEvent, findWeekForDate, getNewProblemsForDate } from './scheduler';
 
 export interface WeeklyAreaProgress {
@@ -98,7 +98,15 @@ export function computeWeeklySummary(
       coreEligibleDays++;
     }
     scheduledNewTarget += getNewProblemsForDate(cur, plan, mode).problems.length;
-    resolveTarget += mode === 'august' ? 2 : isSundayIST(cur) ? 5 : 1;
+    if (mode === 'august') {
+      resolveTarget += 2;
+    } else {
+      const eligibleResolves = countEligibleResolvesBeforeDate(cur, sessions);
+      if (eligibleResolves > 0 || act.resolveCount > 0) {
+        const desired = isSundayIST(cur) ? 5 : 1;
+        resolveTarget += Math.min(desired, Math.max(eligibleResolves, act.resolveCount));
+      }
+    }
 
     if (dailyLogs[cur]?.recording?.done) recordingsDone++;
     cur = addDaysIST(cur, 1);

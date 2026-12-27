@@ -16,7 +16,11 @@ import {
   isWeekendIST,
   weekdayKeyIST,
 } from './dates';
-import { countDsaActivityOnDate, getDueResolves } from './dsa';
+import {
+  countDsaActivityOnDate,
+  countEligibleResolvesBeforeDate,
+  getDueResolves,
+} from './dsa';
 
 export type DayMode = 'pre_start' | 'normal' | 'fest' | 'mst' | 'endsem' | 'august';
 
@@ -408,26 +412,30 @@ export function buildDaySchedule(
       derivedDone: completedCount >= targetCount,
     });
   } else {
-    const targetCount = sunday ? 5 : 1;
+    const eligibleCount = countEligibleResolvesBeforeDate(dateKey, sessions);
     const completedCount = activity.resolveCount;
-    const due = getDueResolves(dateKey, sessions, semantics);
+    if (eligibleCount > 0 || completedCount > 0) {
+      const desired = sunday ? 5 : 1;
+      const targetCount = Math.min(desired, Math.max(eligibleCount, completedCount));
+      const due = getDueResolves(dateKey, sessions, semantics);
 
-    tasks.push({
-      id: `${dateKey}_resolve`,
-      area: 'dsa_resolve',
-      title: sunday
-        ? `Re-solves (${Math.min(completedCount, targetCount)} of ${targetCount})`
-        : `Re-solve (${Math.min(completedCount, targetCount)} of ${targetCount})`,
-      detail:
-        due.length > 0
-          ? `${Math.min(due.length, targetCount)} due today (${due[0]!.reason})`
-          : 'Re-solve a previously solved problem from memory.',
-      estimateMinutes: sunday ? 75 : 25,
-      priority: 1,
-      targetCount,
-      completedCount,
-      derivedDone: completedCount >= targetCount,
-    });
+      tasks.push({
+        id: `${dateKey}_resolve`,
+        area: 'dsa_resolve',
+        title: sunday
+          ? `Re-solves (${Math.min(completedCount, targetCount)} of ${targetCount})`
+          : `Re-solve (${Math.min(completedCount, targetCount)} of ${targetCount})`,
+        detail:
+          due.length > 0
+            ? `${Math.min(due.length, targetCount)} due today (${due[0]!.reason})`
+            : 'Re-solve a previously solved problem from memory.',
+        estimateMinutes: sunday ? 75 : 25,
+        priority: 1,
+        targetCount,
+        completedCount,
+        derivedDone: completedCount >= targetCount,
+      });
+    }
   }
 
   // 2. New DSA problems (completion derived from new problem logs on dateKey)

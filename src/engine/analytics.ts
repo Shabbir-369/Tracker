@@ -1,9 +1,9 @@
 import type { PlanChange, PlanSeed } from '../types/plan';
 import type { DailyLog, LogsCollection } from '../types/logs';
 import type { SessionRecord, StatusSemantic } from '../types/tracker';
-import { addDaysIST, daysBetweenIST, isSundayIST, toISTDateKey } from './dates';
+import { addDaysIST, daysBetweenIST, isSundayIST } from './dates';
 import {
-  countDsaActivityOnDate,
+  countSundayResolveAttempts,
   countUniqueNewProblemsSolved,
   summarizeProblemSessions,
 } from './dsa';
@@ -288,21 +288,18 @@ export function evaluatePlanRules(
     }
   }
 
-  // Rule 2: Fewer than 3 of 5 re-solves logged on the most recent Sunday (within last 7 days)
+  // Rule 2: Fewer than 3 of 5 re-solves succeeded on the most recent Sunday (only when 5 were attempted)
   const planStart = plan.start || '2027-01-01';
   if (dateKey >= planStart) {
     let checkDate = dateKey;
     for (let i = 0; i < 7; i++) {
       if (checkDate >= planStart && isSundayIST(checkDate)) {
-        const { resolveCount } = countDsaActivityOnDate(checkDate, sessions, semantics);
-        // Fire if user was active on that Sunday (logged something or had daily entry) OR it's in the past
-        const hadActivityOrPast =
-          checkDate < dateKey ||
-          !!dailyLogs[checkDate] ||
-          Object.values(sessions || {}).some(
-            (s) => s && !s.deletedAt && toISTDateKey(Number(s.startedAt)) === checkDate
-          );
-        if (hadActivityOrPast && resolveCount < 3) {
+        const { attemptedCount, succeededCount } = countSundayResolveAttempts(
+          checkDate,
+          sessions,
+          semantics
+        );
+        if (attemptedCount >= 5 && succeededCount < 3) {
           const nextWeek = findWeekForDate(addDaysIST(checkDate, 1), plan.weeks);
           const nextIdx = nextWeek
             ? plan.weeks.findIndex((w) => w.week === nextWeek.week)
@@ -311,7 +308,7 @@ export function evaluatePlanRules(
             id: 'rule_sunday_resolves',
             severity: 'warning',
             title: 'Pause new DSA problems for 2 days',
-            explanation: `Only ${resolveCount} of 5 Sunday re-solves logged on ${checkDate}. Consolidate spaced re-solves before adding new problems.`,
+            explanation: `${succeededCount} of ${attemptedCount} Sunday re-solves succeeded on ${checkDate}. Consolidate spaced re-solves before adding new problems.`,
             actionLabel: 'Pause new problems (2 days)',
             proposedChange:
               nextIdx >= 0 && nextWeek
@@ -320,7 +317,7 @@ export function evaluatePlanRules(
                     field: `weeks.${nextIdx}.dsaTopic`,
                     oldValue: nextWeek.dsaTopic,
                     newValue: `${nextWeek.dsaTopic} (2-day re-solve pause)`,
-                    reason: `Fewer than 3 of 5 re-solves logged on ${checkDate}`,
+                    reason: `${succeededCount} of ${attemptedCount} Sunday re-solves succeeded on ${checkDate}`,
                   }
                 : undefined,
           });

@@ -242,23 +242,28 @@ describe('Placement scheduling & DSA engine', () => {
   it('fires Sunday 3-of-5 re-solve rule from re-solve logs', () => {
     const jan1Ms = parseISTDateToUtcMs('2027-01-01') + 10 * 3600 * 1000;
     const jan3Ms = parseISTDateToUtcMs('2027-01-03') + 10 * 3600 * 1000; // Sunday
-    // 2 re-solves on Sunday (< 3) -> rule fires
-    const sessionsTwo: Record<string, SessionRecord> = {
+    // 5 attempted on Sunday, 2 solved & 3 failed (< 3) -> rule fires
+    const sessionsTwoOfFive: Record<string, SessionRecord> = {
       a1: { type: 'problem', mode: 'manual', problemId: 'p1', topicId: 't', subtopicId: 's', status: 'Solved', startedAt: jan1Ms, durationSeconds: 600 },
       a2: { type: 'problem', mode: 'manual', problemId: 'p2', topicId: 't', subtopicId: 's', status: 'Solved', startedAt: jan1Ms, durationSeconds: 600 },
       a3: { type: 'problem', mode: 'manual', problemId: 'p3', topicId: 't', subtopicId: 's', status: 'Solved', startedAt: jan1Ms, durationSeconds: 600 },
+      a4: { type: 'problem', mode: 'manual', problemId: 'p4', topicId: 't', subtopicId: 's', status: 'Solved', startedAt: jan1Ms, durationSeconds: 600 },
+      a5: { type: 'problem', mode: 'manual', problemId: 'p5', topicId: 't', subtopicId: 's', status: 'Solved', startedAt: jan1Ms, durationSeconds: 600 },
       r1: { type: 'problem', mode: 'manual', problemId: 'p1', topicId: 't', subtopicId: 's', status: 'Solved', startedAt: jan3Ms, durationSeconds: 600 },
       r2: { type: 'problem', mode: 'manual', problemId: 'p2', topicId: 't', subtopicId: 's', status: 'Solved', startedAt: jan3Ms, durationSeconds: 600 },
+      r3: { type: 'problem', mode: 'manual', problemId: 'p3', topicId: 't', subtopicId: 's', status: 'Attempted', startedAt: jan3Ms, durationSeconds: 600 },
+      r4: { type: 'problem', mode: 'manual', problemId: 'p4', topicId: 't', subtopicId: 's', status: 'Attempted', startedAt: jan3Ms, durationSeconds: 600 },
+      r5: { type: 'problem', mode: 'manual', problemId: 'p5', topicId: 't', subtopicId: 's', status: 'Revisit Later', startedAt: jan3Ms, durationSeconds: 600 },
     };
-    const rulesTwo = evaluatePlanRules('2027-01-03', plan, sessionsTwo, {}, {}, DEFAULT_SEMANTICS);
+    const rulesTwo = evaluatePlanRules('2027-01-03', plan, sessionsTwoOfFive, {}, {}, DEFAULT_SEMANTICS);
     expect(rulesTwo.some((r) => r.id === 'rule_sunday_resolves')).toBe(true);
 
-    // 3 re-solves on Sunday -> rule does NOT fire
-    const sessionsThree = {
-      ...sessionsTwo,
+    // 3 of 5 solved on Sunday -> rule does NOT fire
+    const sessionsThreeOfFive = {
+      ...sessionsTwoOfFive,
       r3: { type: 'problem' as const, mode: 'manual' as const, problemId: 'p3', topicId: 't', subtopicId: 's', status: 'Solved', startedAt: jan3Ms, durationSeconds: 600 },
     };
-    const rulesThree = evaluatePlanRules('2027-01-03', plan, sessionsThree, {}, {}, DEFAULT_SEMANTICS);
+    const rulesThree = evaluatePlanRules('2027-01-03', plan, sessionsThreeOfFive, {}, {}, DEFAULT_SEMANTICS);
     expect(rulesThree.some((r) => r.id === 'rule_sunday_resolves')).toBe(false);
   });
 
