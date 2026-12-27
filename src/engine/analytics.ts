@@ -182,6 +182,7 @@ export function compute14DayForecast(
 export type PaceSeverity = 'green' | 'amber' | 'red';
 
 export interface MilestoneProgress {
+  milestoneIndex: number;
   monthLabel: string;
   summaryLine: string;
   milestoneTitle: string;
@@ -337,16 +338,15 @@ export function computeMilestoneProgress(
   if (baseSched.mode === 'pre_start') {
     dailyTaskTarget = 0;
     dailyNeed = 0;
-    const cDays = baseSched.countdownDays;
-    statusSentence = `${cDays} day${cDays === 1 ? '' : 's'} to start.`;
+    statusSentence = `Starts ${effectivePlan.start || '2027-01-01'}. Ready to prepare.`;
   } else if (baseSched.mode === 'august') {
     dailyTaskTarget = 0;
     dailyNeed = 0;
     const leftDsa = Math.max(0, 450 - actualSolved);
     statusSentence =
       leftDsa > 0
-        ? `${leftDsa} DSA behind. 2 timed re-solves today.`
-        : 'August sprint. 2 timed re-solves today.';
+        ? `${leftDsa} DSA behind. Re-solve sprint: 2 today.`
+        : 'August re-solve sprint. 2 today.';
   } else if (paused) {
     dailyTaskTarget = 0;
     dailyNeed = rawDailyNeed;
@@ -394,6 +394,7 @@ export function computeMilestoneProgress(
     : null;
 
   return {
+    milestoneIndex: chosenIdx,
     monthLabel,
     summaryLine,
     milestoneTitle,
@@ -555,7 +556,48 @@ export function evaluatePlanRules(
 ): RuleSuggestion[] {
   const suggestions: RuleSuggestion[] = [];
 
-  // Rule 1: 2 consecutive weeks under 80% task completion
+  // Priority 1: Re-solve trouble (fewer than 3 of 5 re-solves succeeded on the most recent Sunday)
+  const planStart = plan.start || '2027-01-01';
+  const [curPauseStart, curPauseEnd] = String(plan.pauseNewProblemsWindow || '').split('..');
+  const alreadyPaused = Boolean(
+    curPauseStart && curPauseEnd && dateKey >= curPauseStart && dateKey <= curPauseEnd
+  );
+  if (dateKey >= planStart && !alreadyPaused) {
+    let checkDate = dateKey;
+    for (let i = 0; i < 7; i++) {
+      if (checkDate >= planStart && isSundayIST(checkDate)) {
+        const { attemptedCount, succeededCount } = countSundayResolveAttempts(
+          checkDate,
+          sessions,
+          semantics
+        );
+        if (attemptedCount >= 5 && succeededCount < 3) {
+          const pauseEnd = addDaysIST(dateKey, 1);
+          const nextWindow = `${dateKey}..${pauseEnd}`;
+          suggestions.push({
+            id: 'rule_sunday_resolves',
+            severity: 'warning',
+            title: 'Pause new DSA problems for 2 days',
+            explanation: `${succeededCount} of ${attemptedCount} Sunday re-solves succeeded on ${checkDate}. Consolidate spaced re-solves before adding new problems.`,
+            actionLabel: 'Pause new problems (2 days)',
+            beforeSummary: `New problems active on ${dateKey} and ${pauseEnd}`,
+            afterSummary: `New problems paused (${dateKey} to ${pauseEnd})`,
+            proposedChange: {
+              date: dateKey,
+              field: 'pauseNewProblemsWindow',
+              oldValue: plan.pauseNewProblemsWindow || '',
+              newValue: nextWindow,
+              reason: `${succeededCount} of ${attemptedCount} Sunday re-solves succeeded on ${checkDate}`,
+            },
+          });
+        }
+        break;
+      }
+      checkDate = addDaysIST(checkDate, -1);
+    }
+  }
+
+  // Priority 2: Target change (2 consecutive weeks under 80% task completion)
   const completedWeeks = (plan.weeks || []).filter((w) => w.end < dateKey);
   if (completedWeeks.length >= 2) {
     const lastTwo = completedWeeks.slice(-2);
@@ -606,47 +648,6 @@ export function evaluatePlanRules(
           },
         });
       }
-    }
-  }
-
-  // Rule 2: Fewer than 3 of 5 re-solves succeeded on the most recent Sunday (only when 5 were attempted)
-  const planStart = plan.start || '2027-01-01';
-  const [curPauseStart, curPauseEnd] = String(plan.pauseNewProblemsWindow || '').split('..');
-  const alreadyPaused = Boolean(
-    curPauseStart && curPauseEnd && dateKey >= curPauseStart && dateKey <= curPauseEnd
-  );
-  if (dateKey >= planStart && !alreadyPaused) {
-    let checkDate = dateKey;
-    for (let i = 0; i < 7; i++) {
-      if (checkDate >= planStart && isSundayIST(checkDate)) {
-        const { attemptedCount, succeededCount } = countSundayResolveAttempts(
-          checkDate,
-          sessions,
-          semantics
-        );
-        if (attemptedCount >= 5 && succeededCount < 3) {
-          const pauseEnd = addDaysIST(dateKey, 1);
-          const nextWindow = `${dateKey}..${pauseEnd}`;
-          suggestions.push({
-            id: 'rule_sunday_resolves',
-            severity: 'warning',
-            title: 'Pause new DSA problems for 2 days',
-            explanation: `${succeededCount} of ${attemptedCount} Sunday re-solves succeeded on ${checkDate}. Consolidate spaced re-solves before adding new problems.`,
-            actionLabel: 'Pause new problems (2 days)',
-            beforeSummary: `New problems active on ${dateKey} and ${pauseEnd}`,
-            afterSummary: `New problems paused (${dateKey} to ${pauseEnd})`,
-            proposedChange: {
-              date: dateKey,
-              field: 'pauseNewProblemsWindow',
-              oldValue: plan.pauseNewProblemsWindow || '',
-              newValue: nextWindow,
-              reason: `${succeededCount} of ${attemptedCount} Sunday re-solves succeeded on ${checkDate}`,
-            },
-          });
-        }
-        break;
-      }
-      checkDate = addDaysIST(checkDate, -1);
     }
   }
 

@@ -107,16 +107,18 @@ test.describe('Placement 2027 Comprehensive Stress Test', () => {
     await page.getByRole('button', { name: 'Accept split' }).click();
     await expect(page.getByText('Week split saved to timetable')).toBeVisible();
 
+    await page.getByRole('button', { name: 'Adjust today' }).click();
     await page.getByRole('button', { name: 'Edit list' }).click();
     await page.getByPlaceholder('Add your own todo...').fill('My personal todo');
     await page.getByRole('button', { name: 'Add todo' }).click();
     await expect(page.getByText('My personal todo')).toBeVisible();
     await page.getByRole('button', { name: 'Done editing' }).click();
 
-    // 45m compact mode toggle
+    // 45m compact mode toggle inside Adjust today
     await page.getByRole('button', { name: '45m' }).click();
     await expect(page.getByRole('button', { name: '45m mode' })).toBeVisible();
     await page.getByRole('button', { name: '45m mode' }).click();
+    await page.getByRole('button', { name: 'Adjust today' }).click();
 
     // Ctrl+K LogSheet: log add-two-integers + PR
     await page.keyboard.press('Control+k');

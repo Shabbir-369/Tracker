@@ -193,19 +193,27 @@ export function applySaveLog(
   const defaultStatus =
     nextDb.settings.statuses[0] || 'Not Touched';
 
-  const markTaskDone = (dateKey: string, taskId: string | undefined, minutes?: number) => {
-    if (!taskId) return;
+  const ensureDay = (dateKey: string) => {
     if (!nextDb.daily[dateKey]) {
       nextDb.daily[dateKey] = { date: dateKey, tasks: {}, minutesByArea: {} };
       patches[`daily/${dateKey}/date`] = dateKey;
+    } else {
+      if (!nextDb.daily[dateKey]!.tasks) nextDb.daily[dateKey]!.tasks = {};
+      if (!nextDb.daily[dateKey]!.minutesByArea) nextDb.daily[dateKey]!.minutesByArea = {};
     }
+    return nextDb.daily[dateKey]!;
+  };
+
+  const markTaskDone = (dateKey: string, taskId: string | undefined, minutes?: number) => {
+    if (!taskId) return;
+    const day = ensureDay(dateKey);
     const completion: DailyTaskCompletion = {
       taskId,
       status: 'done',
       completedAt: nowMs,
       minutes,
     };
-    nextDb.daily[dateKey]!.tasks[taskId] = completion;
+    day.tasks[taskId] = completion;
     patches[`daily/${dateKey}/tasks/${taskId}`] = completion;
     undo.dailyDate = dateKey;
     undo.taskId = taskId;
@@ -404,11 +412,8 @@ export function applySaveLog(
     markTaskDone(dateKey, input.taskId, input.minutes);
   } else if (input.kind === 'recording') {
     const dateKey = input.date || todayIST(nowMs);
-    if (!nextDb.daily[dateKey]) {
-      nextDb.daily[dateKey] = { date: dateKey, tasks: {}, minutesByArea: {} };
-      patches[`daily/${dateKey}/date`] = dateKey;
-    }
-    undo.previousRecording = nextDb.daily[dateKey]!.recording;
+    const day = ensureDay(dateKey);
+    undo.previousRecording = day.recording;
     const rec = {
       done: true,
       wpm: input.fillerWpm,
@@ -416,7 +421,7 @@ export function applySaveLog(
       oneFix: input.oneFix?.trim() || '',
       minutes: input.minutes ?? 10,
     };
-    nextDb.daily[dateKey]!.recording = rec;
+    day.recording = rec;
     patches[`daily/${dateKey}/recording`] = rec;
     undo.dailyDate = dateKey;
     markTaskDone(dateKey, input.taskId, input.minutes ?? 10);
@@ -510,10 +515,7 @@ export function applySaveLog(
     markTaskDone(dateKey, input.taskId, input.minutes ?? 60);
   } else if (input.kind === 'task_status') {
     const dateKey = input.date;
-    if (!nextDb.daily[dateKey]) {
-      nextDb.daily[dateKey] = { date: dateKey, tasks: {}, minutesByArea: {} };
-      patches[`daily/${dateKey}/date`] = dateKey;
-    }
+    const day = ensureDay(dateKey);
     const completion: DailyTaskCompletion = {
       taskId: input.taskId,
       status: input.status,
@@ -522,27 +524,19 @@ export function applySaveLog(
       completedAt: nowMs,
       minutes: input.minutes,
     };
-    nextDb.daily[dateKey]!.tasks[input.taskId] = completion;
+    day.tasks[input.taskId] = completion;
     patches[`daily/${dateKey}/tasks/${input.taskId}`] = completion;
     undo.dailyDate = dateKey;
     undo.taskId = input.taskId;
   } else if (input.kind === 'add_todo') {
     const dateKey = input.date;
-    if (!nextDb.daily[dateKey]) {
-      nextDb.daily[dateKey] = { date: dateKey, tasks: {}, minutesByArea: {} };
-      patches[`daily/${dateKey}/date`] = dateKey;
-    }
-    const cur = nextDb.daily[dateKey]!;
+    const cur = ensureDay(dateKey);
     const nextTodos = [...(cur.customTodos || []), input.todo];
     cur.customTodos = nextTodos;
     patches[`daily/${dateKey}/customTodos`] = nextTodos;
   } else if (input.kind === 'remove_task') {
     const dateKey = input.date;
-    if (!nextDb.daily[dateKey]) {
-      nextDb.daily[dateKey] = { date: dateKey, tasks: {}, minutesByArea: {} };
-      patches[`daily/${dateKey}/date`] = dateKey;
-    }
-    const cur = nextDb.daily[dateKey]!;
+    const cur = ensureDay(dateKey);
     const isCustomItem = (cur.customTodos || []).some((c) => c.id === input.taskId);
     if (isCustomItem) {
       const nextTodos = (cur.customTodos || []).filter((c) => c.id !== input.taskId);
@@ -555,27 +549,17 @@ export function applySaveLog(
     }
   } else if (input.kind === 'reorder_tasks') {
     const dateKey = input.date;
-    if (!nextDb.daily[dateKey]) {
-      nextDb.daily[dateKey] = { date: dateKey, tasks: {}, minutesByArea: {} };
-      patches[`daily/${dateKey}/date`] = dateKey;
-    }
-    nextDb.daily[dateKey]!.taskOrder = input.taskOrder;
+    const cur = ensureDay(dateKey);
+    cur.taskOrder = input.taskOrder;
     patches[`daily/${dateKey}/taskOrder`] = input.taskOrder;
   } else if (input.kind === 'set_day_budget') {
     const dateKey = input.date;
-    if (!nextDb.daily[dateKey]) {
-      nextDb.daily[dateKey] = { date: dateKey, tasks: {}, minutesByArea: {} };
-      patches[`daily/${dateKey}/date`] = dateKey;
-    }
-    nextDb.daily[dateKey]!.availableMinutes = input.availableMinutes;
+    const cur = ensureDay(dateKey);
+    cur.availableMinutes = input.availableMinutes;
     patches[`daily/${dateKey}/availableMinutes`] = input.availableMinutes;
   } else if (input.kind === 'apply_week_split') {
     for (const d of input.days) {
-      if (!nextDb.daily[d.date]) {
-        nextDb.daily[d.date] = { date: d.date, tasks: {}, minutesByArea: {} };
-        patches[`daily/${d.date}/date`] = d.date;
-      }
-      const cur = nextDb.daily[d.date]!;
+      const cur = ensureDay(d.date);
       // Keep user's own custom todos (isCustom: true), replace previous split todos
       const userCustoms = (cur.customTodos || []).filter((c) => c.isCustom);
       const nextTodos = [...userCustoms, ...d.todos];
@@ -588,11 +572,7 @@ export function applySaveLog(
     }
   } else if (input.kind === 'apply_restart_day') {
     const dateKey = input.date;
-    if (!nextDb.daily[dateKey]) {
-      nextDb.daily[dateKey] = { date: dateKey, tasks: {}, minutesByArea: {} };
-      patches[`daily/${dateKey}/date`] = dateKey;
-    }
-    const cur = nextDb.daily[dateKey]!;
+    const cur = ensureDay(dateKey);
     const nextRemoved = [...new Set([...(cur.removedTaskIds || []), ...input.removeTaskIds])];
     const nextTodos = [...(cur.customTodos || []), ...input.todos];
     cur.removedTaskIds = nextRemoved;
@@ -646,6 +626,7 @@ export function applyUndoLog(
   }
 
   if (undo.dailyDate && undo.taskId && nextDb.daily[undo.dailyDate]) {
+    if (!nextDb.daily[undo.dailyDate]!.tasks) nextDb.daily[undo.dailyDate]!.tasks = {};
     const pending: DailyTaskCompletion = {
       taskId: undo.taskId,
       status: 'pending',

@@ -40,6 +40,7 @@ import {
 } from '../engine/dsa';
 import {
   compute14DayForecast,
+  computeMilestoneProgress,
   computeRunningStatus,
   evaluatePlanRules,
 } from '../engine/analytics';
@@ -85,6 +86,8 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
   const [selectedDate, setSelectedDate] = useState<string>(() => todayIST());
   const [compactMode, setCompactMode] = useState(false);
   const [editListMode, setEditListMode] = useState(false);
+  const [adjustOpen, setAdjustOpen] = useState(false);
+  const [showAllWeeklyAreas, setShowAllWeeklyAreas] = useState(false);
   const [splitOpen, setSplitOpen] = useState(false);
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [skipTaskId, setSkipTaskId] = useState<string | null>(null);
@@ -140,10 +143,24 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
     [db.curriculum, db.sessions, semantics, db.settings.statuses, selectedDate]
   );
 
+  const milestone = useMemo(() => {
+    if (!effectivePlan) return null;
+    return computeMilestoneProgress(
+      selectedDate,
+      effectivePlan,
+      db.plan.base,
+      db.sessions,
+      semantics,
+      dayBudgetFromDb
+    );
+  }, [selectedDate, effectivePlan, db.plan.base, db.sessions, semantics, dayBudgetFromDb]);
+
   const schedule = useMemo(() => {
     if (!effectivePlan) return null;
-    return buildDaySchedule(selectedDate, effectivePlan, db.sessions, db.daily, semantics);
-  }, [selectedDate, effectivePlan, db.sessions, db.daily, semantics]);
+    return buildDaySchedule(selectedDate, effectivePlan, db.sessions, db.daily, semantics, {
+      dailyNewTarget: milestone?.dailyTaskTarget,
+    });
+  }, [selectedDate, effectivePlan, db.sessions, db.daily, semantics, milestone?.dailyTaskTarget]);
 
   const running = useMemo(() => {
     if (!effectivePlan) return null;
@@ -199,7 +216,7 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
     [db.sessions, db.logs, db.daily, selectedDate]
   );
 
-  if (!effectivePlan || !schedule || !running) {
+  if (!effectivePlan || !schedule || !running || !milestone) {
     return (
       <div className="max-w-[760px] mx-auto space-y-6">
         <header className="flex items-center justify-between">
@@ -221,9 +238,6 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
   const dayLog = db.daily[selectedDate];
   const visibleTasks = compactMode ? buildCompactDay(schedule, 45) : schedule.tasks;
   const doneCount = visibleTasks.filter((t) => isTaskCompleted(t, dayLog)).length;
-  const skippedCount = visibleTasks.filter(
-    (t) => dayLog?.tasks?.[t.id]?.status === 'skipped'
-  ).length;
   const progressPct =
     visibleTasks.length === 0 ? 0 : Math.round((doneCount / visibleTasks.length) * 100);
 
@@ -469,7 +483,7 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
         tone: 'success',
         onUndo: () =>
           addPlanChange({
-            date: todayIST(),
+            date: selectedDate,
             field: ch.field,
             oldValue: ch.newValue,
             newValue: ch.oldValue,
@@ -478,6 +492,37 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
       });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to update plan', {
+        tone: 'error',
+      });
+    }
+  };
+
+  const handleShiftMilestoneDate = async () => {
+    if (!milestone.realisticDate || milestone.realisticDate === milestone.milestoneDate) return;
+    const field = `monthlyTargets.${milestone.milestoneIndex}.End of`;
+    const prevVal = effectivePlan.monthlyTargets?.[milestone.milestoneIndex]?.['End of'] || '';
+    const nextVal = milestone.realisticDate;
+    try {
+      await addPlanChange({
+        date: selectedDate,
+        field,
+        oldValue: prevVal,
+        newValue: nextVal,
+        reason: `Adjusted target date for ${availableMinutes}m/day capacity (original: ${milestone.originalMilestoneDate})`,
+      });
+      showToast('Milestone target date updated', {
+        tone: 'success',
+        onUndo: () =>
+          addPlanChange({
+            date: selectedDate,
+            field,
+            oldValue: nextVal,
+            newValue: prevVal,
+            reason: 'Undo milestone target date adjustment',
+          }),
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update milestone date', {
         tone: 'error',
       });
     }
@@ -537,74 +582,110 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
     }
   };
 
+  const hasAppliedRestart = Boolean(
+    dayLog?.customTodos?.some((t) => t.id.startsWith('restart_'))
+  );
+  const showGapSuggestion = gapDays >= 3 && doneCount === 0 && !hasAppliedRestart;
+  const topRule = showGapSuggestion ? null : (rules[0] ?? null);
+  const allDoneToday = visibleTasks.length > 0 && doneCount === visibleTasks.length;
+  const milestonePct = Math.min(
+    100,
+    Math.round((milestone.actualSolved / Math.max(1, milestone.targetProblems)) * 100)
+  );
+  const severityBadgeClass =
+    milestone.severity === 'red'
+      ? 'text-[var(--status-red)] bg-[var(--status-red-bg)]'
+      : milestone.severity === 'amber'
+        ? 'text-[var(--status-amber)] bg-[var(--status-amber-bg)]'
+        : 'text-[var(--status-green)] bg-[var(--status-green-bg)]';
+  const severityBarClass =
+    milestone.severity === 'red'
+      ? 'bg-[var(--status-red)]'
+      : milestone.severity === 'amber'
+        ? 'bg-[var(--status-amber)]'
+        : 'bg-[var(--status-green)]';
+
+  const weeklyAreasDisplayed = useMemo(() => {
+    if (!weeklySummary) return [];
+    if (showAllWeeklyAreas) return weeklySummary.areas;
+    return [...weeklySummary.areas]
+      .sort((a, b) => {
+        const ra = a.target <= 0 ? -1 : a.remaining <= 0 ? 0 : a.remaining / a.target;
+        const rb = b.target <= 0 ? -1 : b.remaining <= 0 ? 0 : b.remaining / b.target;
+        return rb - ra || b.remaining - a.remaining || b.target - a.target;
+      })
+      .slice(0, 3);
+  }, [weeklySummary, showAllWeeklyAreas]);
+
   return (
-    <div className="max-w-[760px] mx-auto space-y-6">
-      {/* 1. Date and Status Line + Main Log Button */}
-      <header className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <div className="flex flex-wrap items-center gap-3">
-            <h1 className="text-[24px] font-semibold tracking-tight">
-              {schedule.mode === 'pre_start'
-                ? `${schedule.countdownDays} days to start`
-                : formatISTDisplay(selectedDate)}
-            </h1>
-            <span
-              className={`text-[13px] font-medium px-2 py-0.5 rounded-[var(--radius)] tabular ${
-                running.state === 'late'
-                  ? 'text-[var(--status-red)] bg-[var(--status-red-bg)]'
-                  : 'text-[var(--status-green)] bg-[var(--status-green-bg)]'
-              }`}
-            >
-              {running.label}
-            </span>
+    <div className="max-w-[760px] mx-auto space-y-4">
+      {/* 1. Date and one status sentence + Adjust today menu + Log */}
+      <header className="space-y-1.5">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-[20px] sm:text-[24px] font-semibold tracking-tight leading-tight">
+                {schedule.mode === 'pre_start'
+                  ? `${schedule.countdownDays} days to start`
+                  : formatISTDisplay(selectedDate)}
+              </h1>
+              <span
+                data-testid="pace-badge"
+                data-severity={milestone.severity}
+                className={`text-[12px] font-medium px-2 py-0.5 rounded-[var(--radius)] tabular ${severityBadgeClass}`}
+              >
+                {running.label}
+              </span>
+            </div>
+            <p className="text-[14px] font-medium text-[var(--text)] mt-0.5">
+              {milestone.statusSentence}
+            </p>
           </div>
-          <div className="flex flex-wrap items-center gap-3 mt-1 text-[13px] text-[var(--text-muted)]">
-            <input
-              type="date"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              aria-label="Select date"
-              className="bg-transparent border-b border-[var(--border)] text-[13px] tabular focus:outline-none focus:border-[var(--accent)]"
-            />
-            {schedule.activeEvent && <span>· {schedule.activeEvent.name}</span>}
-            {schedule.week && <span>· Week {schedule.week.week}</span>}
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              size="sm"
+              onClick={() => setAdjustOpen((v) => !v)}
+              aria-expanded={adjustOpen}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Adjust today</span>
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => onOpenLogSheet({ date: selectedDate })}>
+              <Plus className="w-3.5 h-3.5" /> Log
+            </Button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 text-[12px] text-[var(--text-muted)]">
+          <input
+            type="date"
+            value={selectedDate}
+            onChange={(e) => setSelectedDate(e.target.value)}
+            aria-label="Select date"
+            className="bg-transparent border-b border-[var(--border)] text-[12px] tabular focus:outline-none focus:border-[var(--accent)]"
+          />
+          {schedule.activeEvent && <span>· {schedule.activeEvent.name}</span>}
+          {schedule.week && <span>· Week {schedule.week.week}</span>}
+          {compactMode && <span className="text-[var(--accent)] font-medium">· 45m focus</span>}
+          {editListMode && <span className="text-[var(--accent)] font-medium">· Editing list</span>}
+        </div>
+
+        {adjustOpen && (
+          <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-3 flex flex-wrap items-center gap-3 text-[13px]">
             <button
               type="button"
               onClick={() => setCompactMode((v) => !v)}
-              className={`inline-flex items-center gap-1 hover:text-[var(--text)] ${
-                compactMode ? 'text-[var(--accent)] font-medium' : ''
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius)] border border-[var(--border)] hover:bg-[var(--surface-subtle)] ${
+                compactMode ? 'text-[var(--accent)] border-[var(--accent)] font-medium' : ''
               }`}
             >
               <Clock className="w-3.5 h-3.5" />
               <span>{compactMode ? '45m mode' : '45m'}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setEditListMode((v) => !v)}
-              className={`inline-flex items-center gap-1 hover:text-[var(--text)] ${
-                editListMode ? 'text-[var(--accent)] font-medium' : ''
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>{editListMode ? 'Done editing' : 'Edit list'}</span>
-            </button>
-          </div>
-        </div>
 
-        <Button variant="primary" onClick={() => onOpenLogSheet({ date: selectedDate })}>
-          <Plus className="w-4 h-4" /> Log
-        </Button>
-      </header>
-
-      {/* 2. Daily Progress Bar + Time Budget */}
-      <div className="space-y-1.5">
-        <div className="flex flex-wrap justify-between gap-2 text-[13px] text-[var(--text-muted)] tabular">
-          <span>
-            {doneCount} of {visibleTasks.length} completed
-          </span>
-          <span className="flex items-center gap-3">
-            <span>
-              Remaining: {plannedMinutes}m / Available:{' '}
+            <label className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
+              <span>Available</span>
               <input
                 type="number"
                 min={0}
@@ -633,104 +714,94 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
                     e.currentTarget.blur();
                   }
                 }}
-                className="w-14 bg-transparent border-b border-[var(--border)] text-right tabular focus:outline-none focus:border-[var(--accent)]"
+                className="w-14 bg-transparent border-b border-[var(--border)] text-right text-[var(--text)] tabular focus:outline-none focus:border-[var(--accent)]"
               />
-              m
-            </span>
-            <span>{progressPct}%</span>
-          </span>
+              <span>m</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => setEditListMode((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius)] border border-[var(--border)] hover:bg-[var(--surface-subtle)] ${
+                editListMode ? 'text-[var(--accent)] border-[var(--accent)] font-medium' : ''
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>{editListMode ? 'Done editing' : 'Edit list'}</span>
+            </button>
+          </div>
+        )}
+      </header>
+
+      {/* 2. Milestone Bar */}
+      <section
+        aria-label="Milestone progress"
+        className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] px-3.5 py-2.5 space-y-1.5"
+      >
+        <div className="flex flex-wrap items-baseline justify-between gap-2 text-[13px] tabular">
+          <span className="font-medium text-[var(--text)]">{milestone.summaryLine}</span>
+          <span className="text-[var(--text-muted)]">{milestonePct}%</span>
         </div>
         <div className="h-1.5 w-full bg-[var(--surface-subtle)] rounded-full overflow-hidden">
+          <div
+            className={`h-full transition-all duration-200 ${severityBarClass}`}
+            style={{ width: `${milestonePct}%` }}
+          />
+        </div>
+        {milestone.isUnrealistic && milestone.realisticDate && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--text-muted)] pt-0.5">
+            <span>
+              Original target: <strong className="text-[var(--text)]">{formatISTDisplay(milestone.originalMilestoneDate)}</strong>. Need{' '}
+              {milestone.dailyNeed}/day (~{milestone.dailyNeed * 30}m) vs {availableMinutes}m available. At{' '}
+              {milestone.sustainableDailyCap}/day, realistic date:{' '}
+              <strong className="text-[var(--text)]">{formatISTDisplay(milestone.realisticDate)}</strong>.
+            </span>
+            {milestone.realisticDate !== milestone.milestoneDate && (
+              <Button size="sm" onClick={() => void handleShiftMilestoneDate()}>
+                Use {formatISTDisplay(milestone.realisticDate)}
+              </Button>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 3. Today's Tasks with Day Progress */}
+      <section aria-label="Today's tasks section" className="space-y-2">
+        <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--text-muted)] tabular">
+          <span>
+            {doneCount} of {visibleTasks.length} completed · {plannedMinutes}m left
+          </span>
+          <span>{progressPct}%</span>
+        </div>
+        <div className="h-1 w-full bg-[var(--surface-subtle)] rounded-full overflow-hidden">
           <div
             className="h-full bg-[var(--accent)] transition-all duration-200"
             style={{ width: `${progressPct}%` }}
           />
         </div>
-      </div>
 
-      {/* Overbooked Warning */}
-      {isOverbooked && (
-        <div className="border border-[var(--status-red)] bg-[var(--status-red-bg)] text-[var(--status-red)] rounded-[var(--radius)] px-4 py-2.5 flex items-center justify-between gap-3 text-[13px]">
-          <span className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>
-              Today has <strong>{plannedMinutes}m</strong> left, which exceeds your{' '}
-              <strong>{availableMinutes}m</strong> available. Use 45m mode or Split my week.
-            </span>
-          </span>
-        </div>
-      )}
-
-      {/* Quiet Gap Restart Prompt */}
-      {gapDays >= 3 && doneCount === 0 && (
-        <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]">
-          <span className="text-[var(--text-muted)]">
-            Returning after {gapDays} days? Start with a small restart day (1 re-solve + 1 problem).
-          </span>
-          <Button size="sm" onClick={() => void handleApplyRestartDay()}>
-            Use light restart
-          </Button>
-        </div>
-      )}
-
-      {/* Rule Suggestion (1 at a time) */}
-      {rules.length > 0 && (
-        <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]">
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <div>
-              <span className="font-medium">{rules[0]!.title}:</span>{' '}
-              <span className="text-[var(--text-muted)]">{rules[0]!.explanation}</span>
-            </div>
-            {rules[0]!.beforeSummary && rules[0]!.afterSummary && (
-              <div className="text-[12px] text-[var(--text-muted)] tabular">
-                Before: {rules[0]!.beforeSummary} → After: {rules[0]!.afterSummary}
-              </div>
-            )}
-          </div>
-          {rules[0]!.proposedChange && (
-            <Button size="sm" onClick={() => void handleApproveRule()}>
-              {rules[0]!.actionLabel}
-            </Button>
-          )}
-        </div>
-      )}
-
-      {/* Sunday Backup Reminder (after 7+ days) */}
-      {shouldShowSundayBackupReminder(selectedDate, db.meta?.lastBackupAt) && (
-        <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]">
-          <span className="text-[var(--text-muted)]">
-            {(() => {
-              const daysAgo = lastBackupDaysAgo(selectedDate, db.meta?.lastBackupAt);
-              return daysAgo === null
-                ? 'Weekly backup reminder: You have not downloaded a JSON backup yet.'
-                : `Weekly backup reminder: Last backup was ${daysAgo} days ago.`;
-            })()}
-          </span>
-          <Button
-            size="sm"
-            onClick={() => {
-              void exportFullBackupJson().then((json) => {
-                const blob = new Blob([json], { type: 'application/json' });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `placement-backup-${selectedDate}.json`;
-                a.click();
-                URL.revokeObjectURL(url);
-                showToast('Full JSON backup downloaded', { tone: 'success' });
-              });
-            }}
+        {allDoneToday && (
+          <div
+            data-testid="all-done-card"
+            className="border border-[var(--status-green)] bg-[var(--status-green-bg)] rounded-[var(--radius)] px-4 py-3 space-y-1"
           >
-            Export JSON backup
-          </Button>
-        </div>
-      )}
+            <div className="text-[14px] font-semibold text-[var(--status-green)]">
+              All done for today
+            </div>
+            <div className="text-[13px] text-[var(--text)]">
+              Finished {visibleTasks.map((t) => t.title.replace(/\s*\(\d+\s+of\s+\d+\)$/, '')).join(', ')}
+              {loggedMinutesToday > 0 ? ` · ${loggedMinutesToday}m logged` : ''}.
+            </div>
+            <div className="text-[12px] text-[var(--text-muted)] tabular">
+              {milestone.summaryLine} ({milestonePct}% of {milestone.monthLabel} goal)
+            </div>
+          </div>
+        )}
 
-      {/* 3. Today's Todo List */}
-      <section
-        aria-label="Daily tasks"
-        className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] divide-y divide-[var(--border)]"
-      >
+        <div
+          aria-label="Daily tasks"
+          className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] divide-y divide-[var(--border)]"
+        >
         {visibleTasks.length === 0 ? (
           <div className="p-6 text-center text-[13px] text-[var(--text-muted)]">
             No tasks on today&apos;s list. Add one below or pick from this week.
@@ -993,9 +1064,62 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
             );
           })
         )}
+        </div>
+
+        {isOverbooked && (
+          <div className="text-[12px] text-[var(--status-amber)] flex items-center gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              Today has <strong>{plannedMinutes}m</strong> left, which exceeds your{' '}
+              <strong>{availableMinutes}m</strong> available. Open Adjust today for 45m mode.
+            </span>
+          </div>
+        )}
       </section>
 
-      {/* Hand-build Today Controls (shown when Edit list is active) */}
+      {/* 4. At most ONE Suggestion (Gap -> Re-solve trouble -> Target change) */}
+      {showGapSuggestion ? (
+        <div
+          data-testid="today-suggestion"
+          className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]"
+        >
+          <div className="min-w-0 flex-1">
+            <span className="font-medium">Welcome back. Start with these two.</span>{' '}
+            <span className="text-[var(--text-muted)]">
+              After {gapDays} days off, begin with 1 easy re-solve and 1 new problem.
+            </span>
+          </div>
+          <Button size="sm" onClick={() => void handleApplyRestartDay()}>
+            Use light restart
+          </Button>
+        </div>
+      ) : (
+        topRule && (
+          <div
+            data-testid="today-suggestion"
+            className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]"
+          >
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div>
+                <span className="font-medium">{topRule.title}:</span>{' '}
+                <span className="text-[var(--text-muted)]">{topRule.explanation}</span>
+              </div>
+              {topRule.beforeSummary && topRule.afterSummary && (
+                <div className="text-[12px] text-[var(--text-muted)] tabular">
+                  Before: {topRule.beforeSummary} → After: {topRule.afterSummary}
+                </div>
+              )}
+            </div>
+            {topRule.proposedChange && (
+              <Button size="sm" onClick={() => void handleApproveRule()}>
+                {topRule.actionLabel}
+              </Button>
+            )}
+          </div>
+        )
+      )}
+
+      {/* Hand-build Today Controls (shown when Edit list is active via Adjust today) */}
       {editListMode && (
         <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-3">
           <div className="text-[13px] font-medium">Build today&apos;s list</div>
@@ -1056,7 +1180,7 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
         </section>
       )}
 
-      {/* 4. "This week" Dashboard */}
+      {/* 5. "This week" Dashboard (top 3 areas behind + Show all toggle) */}
       {weeklySummary && (
         <section
           aria-label="This week"
@@ -1072,13 +1196,22 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
                 {weeklySummary.daysLeftInWeek} day(s) left
               </p>
             </div>
-            <Button size="sm" onClick={() => setSplitOpen(true)}>
-              Split my week
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setShowAllWeeklyAreas((v) => !v)}
+              >
+                {showAllWeeklyAreas ? 'Show top 3' : 'Show all'}
+              </Button>
+              <Button size="sm" onClick={() => setSplitOpen(true)}>
+                Split my week
+              </Button>
+            </div>
           </div>
 
           <div className="divide-y divide-[var(--border)] text-[13px]">
-            {weeklySummary.areas.map((area) => {
+            {weeklyAreasDisplayed.map((area) => {
               const pct =
                 area.target === 0
                   ? 100
@@ -1086,6 +1219,7 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
               return (
                 <div
                   key={area.key}
+                  data-testid="weekly-area-row"
                   className="py-2 grid grid-cols-[120px_1fr_auto] items-center gap-3"
                 >
                   <span className="font-medium truncate">{area.label}</span>
@@ -1111,94 +1245,91 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
         </section>
       )}
 
-      {/* 5. Backlog as One Quiet Line with Count */}
-      {schedule.backlog.length > 0 && (
-        <div className="space-y-2">
-          <button
-            type="button"
-            onClick={() => setShowBacklog((v) => !v)}
-            className="text-[13px] text-[var(--text-muted)] hover:text-[var(--text)] flex items-center gap-1.5"
-          >
-            {showBacklog ? (
-              <ChevronDown className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5" />
-            )}
+      {/* 6. One line: streak and backlog count (+ Next milestone) */}
+      <footer className="border-t border-[var(--border)] pt-3 space-y-2 text-[13px] text-[var(--text-muted)] tabular">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-3">
             <span>
-              Backlog: {schedule.backlog.length} uncompleted task(s) from earlier days
+              Streak: <strong className="text-[var(--text)]">{streak.current}d</strong> (longest{' '}
+              {streak.longest}d)
             </span>
-          </button>
-
-          {showBacklog && (
-            <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] divide-y divide-[var(--border)] text-[13px]">
-              {schedule.backlog.slice(0, 8).map((b) => (
-                <div
-                  key={`${b.date}_${b.task.id}`}
-                  className="px-4 py-2 flex items-center justify-between gap-2"
-                >
-                  <span>
-                    <span className="text-[var(--text-muted)] tabular mr-2">{b.date}</span>
-                    <span className="font-medium">{b.task.title}</span>
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() =>
-                        void saveLog({
-                          kind: 'task_status',
-                          date: b.date,
-                          taskId: b.task.id,
-                          status: 'rescheduled',
-                          rescheduledTo: selectedDate,
-                        })
-                      }
-                    >
-                      Move to today
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() =>
-                        void saveLog({
-                          kind: 'task_status',
-                          date: b.date,
-                          taskId: b.task.id,
-                          status: 'dropped',
-                          reason: 'Dropped',
-                        })
-                      }
-                    >
-                      Drop
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <span>·</span>
+            {schedule.backlog.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowBacklog((v) => !v)}
+                className="hover:text-[var(--text)] inline-flex items-center gap-1"
+              >
+                {showBacklog ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                )}
+                <span>Backlog: {schedule.backlog.length}</span>
+              </button>
+            ) : (
+              <span>Backlog: 0</span>
+            )}
+          </div>
+          {forecast && (
+            <span>
+              Next milestone:{' '}
+              <strong className="text-[var(--text)]">{forecast.nextMilestoneLabel}</strong>
+              {forecast.projectedDate ? ` (${forecast.projectedDate})` : ''}
+            </span>
           )}
         </div>
-      )}
 
-      {/* 6. Quiet Motivation Strip (Streak, End-of-day Summary, Next Milestone) */}
-      <footer className="border-t border-[var(--border)] pt-4 flex flex-wrap items-center justify-between gap-3 text-[13px] text-[var(--text-muted)] tabular">
-        <span>
-          Streak: <strong className="text-[var(--text)]">{streak.current}d</strong> (longest{' '}
-          {streak.longest}d)
-        </span>
-        <span>
-          Today: <strong className="text-[var(--text)]">{doneCount}</strong> done
-          {skippedCount > 0 && ` · ${skippedCount} skipped`} ·{' '}
-          <strong className="text-[var(--text)]">{loggedMinutesToday}m</strong> logged
-        </span>
-        {forecast && (
-          <span>
-            Next milestone: <strong className="text-[var(--text)]">{forecast.nextMilestoneLabel}</strong>
-            {forecast.projectedDate ? ` (${forecast.projectedDate})` : ''}
-          </span>
+        {showBacklog && schedule.backlog.length > 0 && (
+          <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] divide-y divide-[var(--border)] text-[13px]">
+            {schedule.backlog.slice(0, 8).map((b) => (
+              <div
+                key={`${b.date}_${b.task.id}`}
+                className="px-4 py-2 flex items-center justify-between gap-2"
+              >
+                <span>
+                  <span className="text-[var(--text-muted)] tabular mr-2">{b.date}</span>
+                  <span className="font-medium text-[var(--text)]">{b.task.title}</span>
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      void saveLog({
+                        kind: 'task_status',
+                        date: b.date,
+                        taskId: b.task.id,
+                        status: 'rescheduled',
+                        rescheduledTo: selectedDate,
+                      })
+                    }
+                  >
+                    Move to today
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      void saveLog({
+                        kind: 'task_status',
+                        date: b.date,
+                        taskId: b.task.id,
+                        status: 'dropped',
+                        reason: 'Dropped',
+                      })
+                    }
+                  >
+                    Drop
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
         )}
       </footer>
 
-      {/* 7. Sunday Weekly Review */}
+      {/* Sunday Weekly Review + quiet backup reminder */}
       {isSunday && currentWeek && weekStats && (
         <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-5 space-y-4">
           <div className="flex items-baseline justify-between">
@@ -1235,6 +1366,36 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
               Save weekly review
             </Button>
           </form>
+
+          {shouldShowSundayBackupReminder(selectedDate, db.meta?.lastBackupAt) && (
+            <div className="pt-3 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3 text-[13px]">
+              <span className="text-[var(--text-muted)]">
+                {(() => {
+                  const daysAgo = lastBackupDaysAgo(selectedDate, db.meta?.lastBackupAt);
+                  return daysAgo === null
+                    ? 'Weekly backup reminder: You have not downloaded a JSON backup yet.'
+                    : `Weekly backup reminder: Last backup was ${daysAgo} days ago.`;
+                })()}
+              </span>
+              <Button
+                size="sm"
+                onClick={() => {
+                  void exportFullBackupJson().then((json) => {
+                    const blob = new Blob([json], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `placement-backup-${selectedDate}.json`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    showToast('Full JSON backup downloaded', { tone: 'success' });
+                  });
+                }}
+              >
+                Export JSON backup
+              </Button>
+            </div>
+          )}
         </section>
       )}
 

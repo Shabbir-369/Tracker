@@ -61,6 +61,7 @@ test.describe('Phase B broken controls', () => {
     // 2. Navigate to Today (Week 1 date 2027-01-01), pick SQL from week, click Done -> opens SQL LogSheet with Status selector
     await page.getByRole('link', { name: 'Today' }).first().click();
     await page.getByLabel('Select date').fill('2027-01-01');
+    await page.getByRole('button', { name: 'Adjust today' }).click();
     await page.getByRole('button', { name: 'Edit list' }).click();
     await page
       .locator('select')
@@ -70,6 +71,7 @@ test.describe('Phase B broken controls', () => {
     await page.getByRole('button', { name: 'Add to today' }).click();
     await expect(page.getByText('Added SQL to today')).toBeVisible();
     await page.getByRole('button', { name: 'Done editing' }).click();
+    await page.getByRole('button', { name: 'Adjust today' }).click();
 
     const sqlRow = page.locator('div', { hasText: /SQL \(from Week 1\)/ }).last();
     await sqlRow.locator('..').getByRole('button', { name: 'Done', exact: true }).click();
@@ -168,9 +170,10 @@ test.describe('Phase B broken controls', () => {
     await expect(page.getByLabel('Hint-free target (%)')).toHaveValue('0');
     await expect(page.getByLabel('Follow-up alert (days)')).toHaveValue('0');
 
-    // Today's Available minutes must not save on every keystroke
+    // Today's Available minutes (inside Adjust today) must not save on every keystroke
     await page.getByRole('link', { name: 'Today' }).first().click();
     await page.getByLabel('Select date').fill('2027-01-01');
+    await page.getByRole('button', { name: 'Adjust today' }).click();
     const budgetInput = page.getByLabel('Available minutes today');
     await budgetInput.fill('');
     await budgetInput.pressSequentially('180');
