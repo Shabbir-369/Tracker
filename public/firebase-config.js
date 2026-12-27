@@ -1,11 +1,10 @@
 // Shared Firebase Web App configuration for both `/` and `/dsa/`.
-// Filled in during Milestone 7 when connecting the new Firebase project.
 window.__PLACEMENT_FIREBASE_CONFIG__ = {
-  apiKey: '',
-  authDomain: '',
-  databaseURL: '',
-  projectId: '',
-  storageBucket: '',
-  messagingSenderId: '',
-  appId: '',
+  apiKey: 'AIzaSyDxFU4dKgo24SQBUlTbd8OYrf-NZUNDLG8',
+  authDomain: 'tracker-83156.firebaseapp.com',
+  databaseURL: 'https://tracker-83156-default-rtdb.asia-southeast1.firebasedatabase.app/',
+  projectId: 'tracker-83156',
+  storageBucket: 'tracker-83156.firebasestorage.app',
+  messagingSenderId: '619976575941',
+  appId: '1:619976575941:web:cf568d88932dd9216b59ac',
 };

@@ -14,7 +14,10 @@ import {
   Moon,
   Menu,
   X,
+  LogIn,
+  LogOut,
 } from 'lucide-react';
+import { useTracker } from '../data/repository';
 
 interface ShellProps {
   children: ReactNode;
@@ -33,6 +36,8 @@ const NAV_ITEMS = [
 ];
 
 export function Shell({ children, onOpenQuickLog }: ShellProps) {
+  const { mode, user, authLoading, connected, pendingQueueCount, signInWithGoogle, signOutUser } =
+    useTracker();
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     if (typeof window === 'undefined') return 'light';
     return window.localStorage.getItem('placement_theme') === 'dark' ? 'dark' : 'light';
@@ -118,8 +123,18 @@ export function Shell({ children, onOpenQuickLog }: ShellProps) {
           )}
           <div className="flex items-center justify-between px-1">
             <span className="text-xs text-[var(--ink-muted)] flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-[var(--on-time)]" />
-              Local mode
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  mode === 'local' || connected ? 'bg-[var(--on-time)]' : 'bg-[var(--station-yellow)]'
+                }`}
+              />
+              {mode === 'local'
+                ? 'Local mode'
+                : connected
+                  ? pendingQueueCount > 0
+                    ? `Syncing (${pendingQueueCount})`
+                    : 'Synced'
+                  : 'Offline'}
             </span>
             <button
               type="button"
@@ -131,6 +146,33 @@ export function Shell({ children, onOpenQuickLog }: ShellProps) {
               {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
             </button>
           </div>
+          {mode === 'firebase' && !authLoading && (
+            user ? (
+              <div className="flex items-center justify-between px-1 pt-1 border-t border-[var(--rule)] text-xs">
+                <span className="truncate text-[var(--ink-muted)]" title={user.email || ''}>
+                  {user.displayName || user.email}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void signOutUser()}
+                  className="p-1 text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                  title="Sign out"
+                  aria-label="Sign out"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void signInWithGoogle()}
+                className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-semibold bg-[var(--route-blue)] text-white rounded-[var(--radius-sm)]"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Sign in with Google</span>
+              </button>
+            )
+          )}
         </div>
       </aside>
 
@@ -200,6 +242,22 @@ export function Shell({ children, onOpenQuickLog }: ShellProps) {
 
       {/* Main Content */}
       <main className="flex-1 min-w-0 px-4 py-5 sm:px-8 sm:py-7 max-w-5xl w-full">
+        {mode === 'firebase' && !authLoading && !user && (
+          <div className="mb-5 border border-[var(--route-blue)] bg-[var(--surface)] rounded-[var(--radius-sm)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-sm">
+              <strong>Sign in with Google</strong> to sync your journey across <code>/</code> and{' '}
+              <code>/dsa/</code>.
+            </div>
+            <button
+              type="button"
+              onClick={() => void signInWithGoogle()}
+              className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold bg-[var(--route-blue)] text-white rounded-[var(--radius-sm)]"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>Continue with Google</span>
+            </button>
+          </div>
+        )}
         {children}
       </main>
     </div>
