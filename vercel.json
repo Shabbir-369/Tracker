@@ -1,0 +1,7 @@
+{
+  "rewrites": [
+    { "source": "/dsa", "destination": "/dsa/index.html" },
+    { "source": "/dsa/", "destination": "/dsa/index.html" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}
