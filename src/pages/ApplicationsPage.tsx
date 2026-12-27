@@ -257,13 +257,28 @@ ${senderName}`;
                     {a.appliedDate || '—'}
                   </td>
                   <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                    <Button size="sm" variant="ghost" onClick={() => openEditor(a)}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => openEditor(a)}
+                      title="Edit application"
+                      aria-label="Edit application"
+                    >
                       <Edit2 className="w-3.5 h-3.5" />
                     </Button>
                     <Button
                       size="sm"
                       variant="ghost"
-                      onClick={() => void deleteLog('applications', a.id)}
+                      onClick={() => {
+                        const snapshot = a;
+                        void deleteLog('applications', a.id).then(() =>
+                          showToast(`Deleted "${snapshot.company}"`, {
+                            onUndo: () => upsertLog('applications', snapshot.id, snapshot),
+                          })
+                        );
+                      }}
+                      title="Delete application"
+                      aria-label="Delete application"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </Button>

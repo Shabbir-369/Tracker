@@ -11,6 +11,7 @@ import {
 import { reconstructStateAtCommit } from '../data/commits';
 import { todayIST } from '../engine/dates';
 import type { StatusSemantic } from '../types/tracker';
+import type { CommitEntry } from '../types/logs';
 import { Button } from '../ui/Button';
 import { Input, Select, Textarea } from '../ui/Input';
 import { Sheet } from '../ui/Sheet';
@@ -92,6 +93,7 @@ export function SettingsPage() {
   const [auditReport, setAuditReport] = useState<DataAuditReport | null>(null);
   const [previewCommitId, setPreviewCommitId] = useState<string | null>(null);
   const [previewFullState, setPreviewFullState] = useState(false);
+  const [confirmRestoreCommit, setConfirmRestoreCommit] = useState<CommitEntry | null>(null);
   const [showHistory, setShowHistory] = useState(false);
 
   const activeCommitsMap = useMemo(
@@ -630,20 +632,7 @@ export function SettingsPage() {
                           </Button>
                           <Button
                             size="sm"
-                            onClick={() =>
-                              void restoreToCommit(c.id)
-                                .then(() =>
-                                  showToast(`Restored to #${c.seq} (added new commit)`, {
-                                    tone: 'success',
-                                  })
-                                )
-                                .catch((err) =>
-                                  showToast(
-                                    err instanceof Error ? err.message : 'Restore failed',
-                                    { tone: 'error' }
-                                  )
-                                )
-                            }
+                            onClick={() => setConfirmRestoreCommit(c)}
                           >
                             <RotateCcw className="w-3.5 h-3.5" /> Restore
                           </Button>
@@ -833,6 +822,57 @@ export function SettingsPage() {
           Save preferences
         </Button>
       </section>
+
+      <Sheet
+        open={!!confirmRestoreCommit}
+        onClose={() => setConfirmRestoreCommit(null)}
+        title={
+          confirmRestoreCommit
+            ? `Restore to Commit #${confirmRestoreCommit.seq}?`
+            : 'Restore history'
+        }
+        subtitle={
+          confirmRestoreCommit
+            ? `${confirmRestoreCommit.message} · ${new Date(confirmRestoreCommit.time).toLocaleString()}`
+            : undefined
+        }
+      >
+        {confirmRestoreCommit && (
+          <div className="space-y-4">
+            <p className="text-[13px] text-[var(--text-muted)]">
+              This will restore your data to commit #{confirmRestoreCommit.seq} and append a new
+              commit so you can still undo forward later.
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button size="sm" onClick={() => setConfirmRestoreCommit(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  const target = confirmRestoreCommit;
+                  setConfirmRestoreCommit(null);
+                  void restoreToCommit(target.id)
+                    .then(() =>
+                      showToast(`Restored to #${target.seq} (added new commit)`, {
+                        tone: 'success',
+                      })
+                    )
+                    .catch((err) =>
+                      showToast(
+                        err instanceof Error ? err.message : 'Restore failed',
+                        { tone: 'error' }
+                      )
+                    );
+                }}
+              >
+                Confirm restore
+              </Button>
+            </div>
+          </div>
+        )}
+      </Sheet>
     </div>
   );
 }

@@ -10,6 +10,7 @@ interface TimerFocusSheetProps {
   elapsedSeconds: number;
   onClose: () => void;
   onStop: () => void;
+  onRequestDiscard: () => void;
 }
 
 function formatClock(totalSeconds: number): string {
@@ -25,8 +26,9 @@ export function TimerFocusSheet({
   elapsedSeconds,
   onClose,
   onStop,
+  onRequestDiscard,
 }: TimerFocusSheetProps) {
-  const { db, toggleTimerPause, discardTimer, updateTimerNotes } = useTracker();
+  const { db, toggleTimerPause, updateTimerNotes } = useTracker();
   const timer = db.activeTimer;
   const [notes, setNotes] = useState(timer?.notes || '');
 
@@ -111,8 +113,8 @@ export function TimerFocusSheet({
             variant="danger"
             size="sm"
             onClick={() => {
-              void discardTimer();
               onClose();
+              onRequestDiscard();
             }}
           >
             <X className="w-3.5 h-3.5" /> Discard

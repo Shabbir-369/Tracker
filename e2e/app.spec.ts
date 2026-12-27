@@ -236,6 +236,7 @@ test.describe('Placement 2027 Comprehensive Stress Test', () => {
     await expect(page.getByText('Full reconstructed state at this commit')).toBeVisible();
     await page.getByRole('button', { name: 'Close' }).click();
     await page.getByRole('button', { name: 'Restore' }).last().click();
+    await page.getByRole('button', { name: 'Confirm restore' }).click();
     await expect(page.getByText(/Restored to #/)).toBeVisible();
 
     expect(consoleErrors).toEqual([]);

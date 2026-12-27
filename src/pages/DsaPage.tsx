@@ -33,6 +33,7 @@ export function DsaPage({ onOpenLogSheet }: DsaPageProps) {
     db,
     startTimer,
     syncOfficialA2Z,
+    applyCurriculumJson,
     saveCurriculumNode,
     deleteCurriculumNode,
     editSessionWithHistory,
@@ -184,6 +185,18 @@ export function DsaPage({ onOpenLogSheet }: DsaPageProps) {
     );
     setNodeModal({ open: false, kind: 'topic' });
     showToast('Curriculum saved', { tone: 'success' });
+  };
+
+  const handleDeleteNode = async (
+    kind: 'topic' | 'subtopic' | 'problem',
+    ids: { tid: string; sid?: string; pid?: string },
+    label: string
+  ) => {
+    const snapshot = db.curriculum;
+    await deleteCurriculumNode(kind, ids);
+    showToast(`Deleted "${label}"`, {
+      onUndo: () => applyCurriculumJson(snapshot),
+    });
   };
 
   const handleSyncA2Z = async () => {
@@ -386,7 +399,9 @@ export function DsaPage({ onOpenLogSheet }: DsaPageProps) {
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={() => void deleteCurriculumNode('topic', { tid: t.id })}
+                          onClick={() =>
+                            void handleDeleteNode('topic', { tid: t.id }, t.name)
+                          }
                           title="Delete topic"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -457,10 +472,11 @@ export function DsaPage({ onOpenLogSheet }: DsaPageProps) {
                                     size="sm"
                                     variant="ghost"
                                     onClick={() =>
-                                      void deleteCurriculumNode('subtopic', {
-                                        tid: t.id,
-                                        sid: s.id,
-                                      })
+                                      void handleDeleteNode(
+                                        'subtopic',
+                                        { tid: t.id, sid: s.id },
+                                        s.name
+                                      )
                                     }
                                     title="Delete sub-topic"
                                   >
@@ -572,11 +588,11 @@ export function DsaPage({ onOpenLogSheet }: DsaPageProps) {
                                             size="sm"
                                             variant="ghost"
                                             onClick={() =>
-                                              void deleteCurriculumNode('problem', {
-                                                tid: t.id,
-                                                sid: s.id,
-                                                pid: p.id,
-                                              })
+                                              void handleDeleteNode(
+                                                'problem',
+                                                { tid: t.id, sid: s.id, pid: p.id },
+                                                p.name
+                                              )
                                             }
                                             title="Delete problem"
                                           >

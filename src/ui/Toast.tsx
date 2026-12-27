@@ -7,10 +7,18 @@ interface ToastItem {
   message: string;
   tone?: 'neutral' | 'error' | 'success';
   undo?: UndoToken;
+  onUndo?: () => Promise<void> | void;
 }
 
 interface ToastContextValue {
-  showToast: (message: string, opts?: { tone?: 'neutral' | 'error' | 'success'; undo?: UndoToken }) => void;
+  showToast: (
+    message: string,
+    opts?: {
+      tone?: 'neutral' | 'error' | 'success';
+      undo?: UndoToken;
+      onUndo?: () => Promise<void> | void;
+    }
+  ) => void;
 }
 
 const ToastContext = createContext<ToastContextValue | null>(null);
@@ -21,17 +29,28 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const showToast = useCallback<ToastContextValue['showToast']>((message, opts) => {
     const id = String(Date.now());
-    setToast({ id, message, tone: opts?.tone || 'neutral', undo: opts?.undo });
+    setToast({
+      id,
+      message,
+      tone: opts?.tone || 'neutral',
+      undo: opts?.undo,
+      onUndo: opts?.onUndo,
+    });
     window.setTimeout(() => {
       setToast((cur) => (cur?.id === id ? null : cur));
-    }, 4500);
+    }, 5500);
   }, []);
 
   const handleUndo = async () => {
-    if (!toast?.undo) return;
+    if (!toast?.undo && !toast?.onUndo) return;
     const token = toast.undo;
+    const fn = toast.onUndo;
     setToast(null);
-    await undoLog(token);
+    if (fn) {
+      await fn();
+    } else if (token) {
+      await undoLog(token);
+    }
   };
 
   return (
@@ -54,7 +73,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           >
             {toast.message}
           </span>
-          {toast.undo && (
+          {(toast.undo || toast.onUndo) && (
             <button
               type="button"
               onClick={() => void handleUndo()}

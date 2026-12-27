@@ -67,6 +67,7 @@ export function AppShell({ children, onOpenLogSheet, onOpenSearch }: AppShellPro
 
   const [focusOpen, setFocusOpen] = useState(false);
   const [over3hOpen, setOver3hOpen] = useState(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     if (typeof window === 'undefined') return 'light';
@@ -416,7 +417,7 @@ export function AppShell({ children, onOpenLogSheet, onOpenSearch }: AppShellPro
               </button>
               <button
                 type="button"
-                onClick={() => void discardTimer()}
+                onClick={() => setConfirmDiscardOpen(true)}
                 className="p-1 text-[var(--text-muted)] hover:text-[var(--status-red)]"
                 aria-label="Discard timer"
                 title="Discard timer"
@@ -482,7 +483,40 @@ export function AppShell({ children, onOpenLogSheet, onOpenSearch }: AppShellPro
         elapsedSeconds={timerSeconds}
         onClose={() => setFocusOpen(false)}
         onStop={handleStopTimer}
+        onRequestDiscard={() => setConfirmDiscardOpen(true)}
       />
+
+      <Sheet
+        open={confirmDiscardOpen}
+        onClose={() => setConfirmDiscardOpen(false)}
+        title="Discard running timer?"
+        subtitle={
+          db.activeTimer
+            ? `${db.activeTimer.problemName || db.activeTimer.label || 'Study session'} · ${formatClock(timerSeconds)}`
+            : undefined
+        }
+      >
+        <div className="space-y-4">
+          <p className="text-[13px] text-[var(--text-muted)]">
+            This will stop and delete the running timer and any unsaved session notes.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button size="sm" onClick={() => setConfirmDiscardOpen(false)}>
+              Keep running
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={() => {
+                void discardTimer();
+                setConfirmDiscardOpen(false);
+              }}
+            >
+              Discard timer
+            </Button>
+          </div>
+        </div>
+      </Sheet>
 
       <Sheet
         open={over3hOpen}

@@ -1108,13 +1108,9 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       } else if (kind === 'problem' && ids.sid && ids.pid) {
         delete nextCurr[ids.tid]?.subtopics?.[ids.sid]?.problems?.[ids.pid];
       }
-      if (mode === 'local') {
-        commitLocal((prev) => ({ ...prev, curriculum: nextCurr }));
-      } else {
-        await applyPatches({ curriculum: nextCurr });
-      }
+      await commitMutation(`Delete ${kind}`, { curriculum: nextCurr });
     },
-    [db.curriculum, mode, commitLocal, applyPatches]
+    [db.curriculum, commitMutation]
   );
 
   const renameStatus = useCallback(
