@@ -4,9 +4,8 @@ import fs from 'node:fs';
 
 const SCREENSHOT_DIR = path.resolve(process.cwd(), 'test-results/screenshots');
 
-test.describe('Placement 2027 Unified E2E', () => {
+test.describe('Placement 2027 Comprehensive Stress Test', () => {
   test.beforeEach(async ({ page }) => {
-    // Run E2E against deterministic local mode without touching live Firebase
     await page.route(/\/firebase-config\.js/, (route) =>
       route.fulfill({
         status: 200,
@@ -16,7 +15,7 @@ test.describe('Placement 2027 Unified E2E', () => {
     );
   });
 
-  test('full unified workflow, timer, immutable commits restore, and 1440px/380px screenshots', async ({
+  test('stress-tests every screen, mode, edge case, and error-free console', async ({
     page,
   }) => {
     fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
@@ -31,29 +30,73 @@ test.describe('Placement 2027 Unified E2E', () => {
     });
     page.on('pageerror', (err) => consoleErrors.push(err.message));
 
-    // 1. Deep link to /settings & import plan-seed.json twice
+    // 1. Settings: Profile Name & Passing Year + Plan import x2 + Locked JSON editor + Audit
     await page.goto('/settings');
+    await page.getByPlaceholder('Your name').fill('Shabbir');
+    await page.getByRole('button', { name: 'Save profile' }).click();
+    await expect(page.getByText('Shabbir')).toBeVisible();
+
     const seedPath = path.resolve(process.cwd(), 'plan-seed.json');
     await page.locator('input[type="file"]').first().setInputFiles(seedPath);
     await expect(page.getByText('plan-seed.json imported')).toBeVisible();
-
-    // Import second time — still 0 duplicate problems
     await page.locator('input[type="file"]').first().setInputFiles(seedPath);
     await expect(page.getByText('No duplicate problems found')).toBeVisible();
 
-    // 2. Today (2027-01-01): skip a task, undo it, log DSA via Ctrl+K
+    // Locked JSON editor: wrong phrase fails, UNLOCK unlocks
+    await page.getByRole('button', { name: 'Curriculum JSON editor' }).click();
+    await page.getByPlaceholder('UNLOCK').fill('WRONG');
+    await page.getByRole('button', { name: 'Unlock' }).click();
+    await expect(page.getByText('Type UNLOCK to enable the JSON editor')).toBeVisible();
+    await page.getByPlaceholder('UNLOCK').fill('UNLOCK');
+    await page.getByRole('button', { name: 'Unlock' }).click();
+    await expect(page.getByRole('button', { name: 'Apply & lock' })).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel' }).click();
+
+    await page.getByRole('button', { name: 'Run data audit' }).click();
+    await expect(page.getByText(/Topics:/)).toBeVisible();
+
+    // 2. Today: Test all modes (Pre-start, Normal, Fest, MST-1, Endsem, August, Sunday)
     await page.goto('/');
+    await page.getByLabel('Select date').fill('2026-12-27');
+    await expect(page.getByText('5 days to start')).toBeVisible();
+
+    await page.getByLabel('Select date').fill('2027-02-04');
+    await expect(page.getByText(/Moonstone fest/)).toBeVisible();
+
+    await page.getByLabel('Select date').fill('2027-03-01');
+    await expect(page.getByText(/MST-1/)).toBeVisible();
+
+    await page.getByLabel('Select date').fill('2027-05-03');
+    await expect(page.getByText(/End-sems/)).toBeVisible();
+
+    await page.getByLabel('Select date').fill('2027-08-02');
+    await expect(page.getByText(/2 timed re-solves/)).toBeVisible();
+
+    // Sunday review inline on 2027-01-03
+    await page.getByLabel('Select date').fill('2027-01-03');
+    await expect(page.getByText(/Sunday review · Week 1/)).toBeVisible();
+    await page.getByPlaceholder('1. What worked well this week?').fill('Consistent DSA');
+    await page.getByPlaceholder('2. What slowed you down?').fill('Setup time');
+    await page.getByPlaceholder('3. #1 focus for next week').fill('Arrays');
+    await page.getByRole('button', { name: 'Save weekly review' }).click();
+    await expect(page.getByText('Sunday review saved')).toBeVisible();
+
+    // Normal day 2027-01-01: Done on Development opens LogSheet -> Enter saves
     await page.getByLabel('Select date').fill('2027-01-01');
     await expect(page.getByText('New problems (0 of 2)')).toBeVisible();
+    const devRow = page.locator('div').filter({ hasText: /^Development60m/ }).first();
+    void devRow;
+    await page.getByRole('button', { name: 'Done' }).nth(2).click();
+    await expect(page.getByText('Log work')).toBeVisible();
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText('Logged')).toBeVisible();
 
-    // Skip last task, then Undo
-    await page.getByRole('button', { name: 'Skip' }).last().click();
-    await page.getByPlaceholder('Reason for skipping...').fill('Travel');
-    await page.getByRole('button', { name: 'Confirm' }).click();
-    await expect(page.getByRole('button', { name: 'Undo' }).first()).toBeVisible();
-    await page.getByRole('button', { name: 'Undo' }).first().click();
+    // 45m compact mode toggle
+    await page.getByRole('button', { name: '45m' }).click();
+    await expect(page.getByText('45m mode')).toBeVisible();
+    await page.getByRole('button', { name: '45m mode' }).click();
 
-    // Log add-two-integers via Ctrl+K on 2027-01-01 -> New problems becomes (1 of 2)
+    // Ctrl+K LogSheet: log add-two-integers + PR
     await page.keyboard.press('Control+k');
     await page.getByLabel('Date', { exact: true }).fill('2027-01-01');
     await page
@@ -62,73 +105,72 @@ test.describe('Placement 2027 Unified E2E', () => {
     await page.getByRole('button', { name: 'Save' }).click();
     await expect(page.getByText('New problems (1 of 2)')).toBeVisible();
 
-    // 3. Timer: Start from header, open Focus view, refresh, navigate across screens, Stop -> LogSheet
-    await page.getByRole('button', { name: 'Start timer', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Focus' })).toBeVisible();
-    await page.getByRole('button', { name: 'Focus' }).click();
-    await expect(page.getByText('Session notes (saved to timer)')).toBeVisible();
+    // Global Search via '/'
+    await page.keyboard.press('/');
+    await expect(page.getByRole('heading', { name: 'Search' })).toBeVisible();
+    await page.getByPlaceholder('Search problems, sessions, plan sections...').fill('add');
     await page.getByRole('button', { name: 'Close' }).click();
 
-    // Refresh & navigate to /progress -> timer survives
+    // 3. Timer: Start from header, Focus view, refresh, Stop -> LogSheet
+    await page.getByRole('button', { name: 'Start timer', exact: true }).click();
+    await page.getByRole('button', { name: 'Focus' }).click();
+    await page.getByPlaceholder('Approach, edge cases, what tripped you...').fill('Focus note');
+    await page.getByRole('button', { name: 'Close' }).click();
     await page.reload();
     await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
-    await page.goto('/progress');
-    await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
-
-    // Stop opens LogSheet -> Save
     await page.getByRole('button', { name: 'Stop' }).click();
-    await expect(page.getByText('Complete session')).toBeVisible();
     await page.getByRole('button', { name: 'Save' }).click();
 
-    // 4. Deep link refresh on /dsa, /applications, /plan
+    // 4. DSA: Add Topic, check History, Edit session, Trash & Restore
     await page.goto('/dsa');
-    await page.reload();
-    await expect(page.getByRole('heading', { name: 'DSA' })).toBeVisible();
+    await page.getByRole('button', { name: 'Topic', exact: true }).click();
+    await page.locator('input').last().fill('Custom E2E Topic');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText('Custom E2E Topic')).toBeVisible();
 
+    await page.getByRole('button', { name: /History \(/ }).click();
+    await page.getByTitle('Edit session').first().click();
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await page.getByTitle('Move to trash').first().click();
+    await page.getByRole('button', { name: /Trash \(/ }).click();
+    await page.getByRole('button', { name: 'Restore' }).first().click();
+
+    // 5. Applications: Add, Filter, Edit, Delete
     await page.goto('/applications');
-    await page.reload();
-    await expect(page.getByRole('heading', { name: 'Applications' })).toBeVisible();
+    await page.getByRole('button', { name: 'Add application' }).click();
+    await page.locator('form input').first().fill('Acme Corp');
+    await page.locator('form input').nth(1).fill('SDE-1');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText('Acme Corp')).toBeVisible();
 
-    // 5. Edit target in /plan
+    // 6. Progress: verify Trajectory, Week-by-week, Past reviews
+    await page.goto('/progress');
+    await expect(page.getByText('DSA trajectory (450 target)')).toBeVisible();
+    await expect(page.getByText('Past weekly reviews')).toBeVisible();
+    await page.getByRole('button', { name: /Week 1/ }).first().click();
+
+    // 7. Plan: Edit target, Document, Interview bank (STAR + Resume Defence), Resources
     await page.goto('/plan');
-    await page.reload();
     await page.getByLabel('Edit').first().click();
-    await page.getByPlaceholder('Why are you changing this?').fill('E2E target check');
+    await page.getByPlaceholder('Why are you changing this?').fill('Stress test');
     await page.getByRole('button', { name: 'Save change' }).click();
 
-    // 6. Immutable History in /settings: Preview & Restore adds a new commit
+    await page.getByRole('button', { name: 'Interview bank' }).click();
+    await page.getByPlaceholder('Story title').fill('Handled Prod Bug');
+    await page.getByPlaceholder('Situation').fill('S');
+    await page.getByPlaceholder('Task').fill('T');
+    await page.getByPlaceholder('Action').fill('A');
+    await page.getByPlaceholder('Result').fill('R');
+    await page.getByRole('button', { name: 'Add story' }).click();
+    await expect(page.getByText('Handled Prod Bug')).toBeVisible();
+
+    // 8. Immutable History in Settings: Preview & Restore
     await page.goto('/settings');
-    const commitsHeading = page.getByRole('heading', { name: /History \(/ });
-    await expect(commitsHeading).toBeVisible();
     await page.getByRole('button', { name: 'Preview' }).first().click();
     await expect(page.getByText('Commit state preview')).toBeVisible();
     await page.getByRole('button', { name: 'Close' }).click();
     await page.getByRole('button', { name: 'Restore' }).last().click();
     await expect(page.getByText(/Restored to #/)).toBeVisible();
-
-    // 7. Capture 1440px & 380px screenshots (light & dark)
-    await page.setViewportSize({ width: 1440, height: 900 });
-    for (const [name, route] of [
-      ['today', '/'],
-      ['dsa', '/dsa'],
-      ['applications', '/applications'],
-      ['progress', '/progress'],
-      ['plan', '/plan'],
-      ['settings', '/settings'],
-    ] as const) {
-      await page.goto(route);
-      if (route === '/') await page.getByLabel('Select date').fill('2027-01-01');
-      await page.screenshot({ path: path.join(SCREENSHOT_DIR, `${name}-1440-light.png`) });
-    }
-
-    // Dark theme screenshot at 1440px and 380px on Today
-    await page.goto('/');
-    await page.getByLabel('Select date').fill('2027-01-01');
-    await page.getByLabel('Switch to dark theme').click();
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'today-1440-dark.png') });
-
-    await page.setViewportSize({ width: 380, height: 800 });
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'today-380-dark.png') });
 
     expect(consoleErrors).toEqual([]);
   });

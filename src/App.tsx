@@ -60,11 +60,13 @@ export function App() {
               <Route path="/interview-bank" element={<Navigate to="/plan" replace />} />
               <Route path="/sunday-review" element={<Navigate to="/" replace />} />
             </Routes>
-            <LogSheet
-              open={logOpen}
-              prefill={logPrefill}
-              onClose={() => setLogOpen(false)}
-            />
+            {logOpen && (
+              <LogSheet
+                open={logOpen}
+                prefill={logPrefill}
+                onClose={() => setLogOpen(false)}
+              />
+            )}
             <GlobalSearchSheet
               open={searchOpen}
               onClose={() => setSearchOpen(false)}
