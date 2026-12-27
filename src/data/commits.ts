@@ -108,10 +108,11 @@ function canonicalizeForDigest(value: unknown): unknown {
   if (value === null || value === undefined) return undefined;
   if (typeof value !== 'object') return value;
   if (Array.isArray(value)) {
-    return value.map((v) => {
-      const c = canonicalizeForDigest(v);
-      return c === undefined ? null : c;
-    });
+    const mapped = value
+      .map((v) => canonicalizeForDigest(v))
+      .filter((v) => v !== undefined);
+    if (mapped.length === 0) return undefined;
+    return mapped;
   }
   const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
     a.localeCompare(b)

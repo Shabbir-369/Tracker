@@ -149,7 +149,7 @@ export function PlanPage() {
           <section className="space-y-2">
             <h2 className="text-[18px] font-semibold">College calendar</h2>
             <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] divide-y divide-[var(--border)] text-[13px]">
-              {effectivePlan.calendar.map((ev, idx) => (
+              {(effectivePlan.calendar || []).map((ev, idx) => (
                 <div key={ev.name} className="px-4 py-2.5 flex items-center justify-between gap-2">
                   <div>
                     <span className="font-medium">{ev.name}</span>{' '}
@@ -179,7 +179,7 @@ export function PlanPage() {
           <section className="space-y-2">
             <h2 className="text-[18px] font-semibold">Monthly targets</h2>
             <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] divide-y divide-[var(--border)] text-[13px]">
-              {effectivePlan.monthlyTargets.map((m, idx) => (
+              {(effectivePlan.monthlyTargets || []).map((m, idx) => (
                 <div key={m['End of']} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <span className="font-medium mr-2">{m['End of']}</span>
@@ -211,7 +211,7 @@ export function PlanPage() {
           <section className="space-y-2">
             <h2 className="text-[18px] font-semibold">Weekly targets</h2>
             <div className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] divide-y divide-[var(--border)] text-[13px]">
-              {effectivePlan.weeks.map((w, idx) => (
+              {(effectivePlan.weeks || []).map((w, idx) => (
                 <div key={w.week} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <span className="font-medium mr-2 tabular">Week {w.week}</span>

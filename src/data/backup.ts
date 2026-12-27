@@ -1,5 +1,5 @@
 import type { PlanSeed } from '../types/plan';
-import type { UserDatabase } from '../types/logs';
+import type { LogsCollection, UserDatabase } from '../types/logs';
 import type {
   CurriculumProblem,
   CurriculumTree,
@@ -73,6 +73,140 @@ export function createEmptyDatabase(): UserDatabase {
       reviews: {},
       resumeDefence: {},
     },
+  };
+}
+
+export function normalizePlanSeed(raw: PlanSeed): PlanSeed {
+  return {
+    ...raw,
+    calendar: Array.isArray(raw.calendar) ? raw.calendar : [],
+    weeks: Array.isArray(raw.weeks) ? raw.weeks : [],
+    monthlyTargets: Array.isArray(raw.monthlyTargets) ? raw.monthlyTargets : [],
+    dsaDaily: Array.isArray(raw.dsaDaily)
+      ? raw.dsaDaily.map((d) => ({ ...d, problems: Array.isArray(d.problems) ? d.problems : [] }))
+      : [],
+    dsaWeekly: Array.isArray(raw.dsaWeekly)
+      ? raw.dsaWeekly.map((w) => ({ ...w, problems: Array.isArray(w.problems) ? w.problems : [] }))
+      : [],
+    dsaMonthly: Array.isArray(raw.dsaMonthly)
+      ? raw.dsaMonthly.map((m) => ({ ...m, problems: Array.isArray(m.problems) ? m.problems : [] }))
+      : [],
+    recordingTopics: Array.isArray(raw.recordingTopics) ? raw.recordingTopics : [],
+    resources: Array.isArray(raw.resources) ? raw.resources : [],
+    measures: Array.isArray(raw.measures) ? raw.measures : [],
+    interviewSkills: Array.isArray(raw.interviewSkills) ? raw.interviewSkills : [],
+    sections: Array.isArray(raw.sections) ? raw.sections : [],
+    systemDesign: Array.isArray(raw.systemDesign) ? raw.systemDesign : [],
+    aptitudeLinks: Array.isArray(raw.aptitudeLinks) ? raw.aptitudeLinks : [],
+  };
+}
+
+/**
+ * Restores empty objects and arrays stripped by Firebase Realtime Database.
+ */
+export function normalizeUserDatabase(raw: unknown): UserDatabase {
+  const empty = createEmptyDatabase();
+  const obj = raw && typeof raw === 'object' ? (raw as Partial<UserDatabase>) : {};
+
+  const rawSettings = obj.settings;
+  const settings = {
+    profile: {
+      name:
+        typeof rawSettings?.profile?.name === 'string'
+          ? rawSettings.profile.name
+          : empty.settings.profile?.name || '',
+      passingYear:
+        typeof rawSettings?.profile?.passingYear === 'number'
+          ? rawSettings.profile.passingYear
+          : empty.settings.profile?.passingYear || 2028,
+    },
+    statuses:
+      Array.isArray(rawSettings?.statuses) && rawSettings.statuses.length > 0
+        ? rawSettings.statuses
+        : empty.settings.statuses,
+    statusSemantics: {
+      ...empty.settings.statusSemantics,
+      ...(rawSettings?.statusSemantics || {}),
+    },
+    thresholds: {
+      ...empty.settings.thresholds,
+      ...(rawSettings?.thresholds || {}),
+    },
+    links: {
+      ...empty.settings.links,
+      ...(rawSettings?.links || {}),
+    },
+  };
+
+  const rawCurriculum = obj.curriculum && typeof obj.curriculum === 'object' ? obj.curriculum : {};
+  const curriculum: CurriculumTree = {};
+  for (const [tid, t] of Object.entries(rawCurriculum)) {
+    if (!t || typeof t !== 'object') continue;
+    const rawSubs = t.subtopics && typeof t.subtopics === 'object' ? t.subtopics : {};
+    const subtopics: CurriculumTree[string]['subtopics'] = {};
+    for (const [sid, s] of Object.entries(rawSubs)) {
+      if (!s || typeof s !== 'object') continue;
+      const rawProbs = s.problems && typeof s.problems === 'object' ? s.problems : {};
+      const problems: Record<string, CurriculumProblem> = {};
+      for (const [pid, p] of Object.entries(rawProbs)) {
+        if (!p || typeof p !== 'object') continue;
+        problems[pid] = {
+          ...p,
+          tags: Array.isArray(p.tags) ? p.tags : [],
+        };
+      }
+      subtopics[sid] = { ...s, problems };
+    }
+    curriculum[tid] = { ...t, subtopics };
+  }
+
+  const rawDaily = obj.daily && typeof obj.daily === 'object' ? obj.daily : {};
+  const daily: UserDatabase['daily'] = {};
+  for (const [dKey, dLog] of Object.entries(rawDaily)) {
+    if (!dLog || typeof dLog !== 'object') continue;
+    daily[dKey] = {
+      ...dLog,
+      date: dLog.date || dKey,
+      tasks: dLog.tasks && typeof dLog.tasks === 'object' ? dLog.tasks : {},
+      minutesByArea:
+        dLog.minutesByArea && typeof dLog.minutesByArea === 'object' ? dLog.minutesByArea : {},
+    };
+  }
+
+  const rawLogs = (obj.logs && typeof obj.logs === 'object' ? obj.logs : {}) as Partial<LogsCollection>;
+  const logs = {
+    sql: rawLogs.sql || {},
+    aptitude: rawLogs.aptitude || {},
+    coreCs: rawLogs.coreCs || {},
+    development: rawLogs.development || {},
+    applications: rawLogs.applications || {},
+    mocks: rawLogs.mocks || {},
+    stories: rawLogs.stories || {},
+    designs: rawLogs.designs || {},
+    prs: rawLogs.prs || {},
+    reviews: rawLogs.reviews || {},
+    resumeDefence: rawLogs.resumeDefence || {},
+  };
+
+  const plan = {
+    base: obj.plan?.base ? normalizePlanSeed(obj.plan.base) : null,
+    changes:
+      obj.plan?.changes && typeof obj.plan.changes === 'object' ? obj.plan.changes : {},
+  };
+
+  return {
+    schemaVersion:
+      typeof obj.schemaVersion === 'number' ? obj.schemaVersion : empty.schemaVersion,
+    curriculum,
+    sessions: obj.sessions && typeof obj.sessions === 'object' ? obj.sessions : {},
+    history: obj.history && typeof obj.history === 'object' ? obj.history : {},
+    ...(obj.commits && typeof obj.commits === 'object' ? { commits: obj.commits } : {}),
+    activeTimer: obj.activeTimer ?? null,
+    settings,
+    meta: obj.meta && typeof obj.meta === 'object' ? obj.meta : {},
+    plan,
+    daily,
+    logs,
   };
 }
 

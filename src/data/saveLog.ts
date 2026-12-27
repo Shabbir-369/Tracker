@@ -191,7 +191,33 @@ export function applySaveLog(
   const undo: UndoToken = {};
 
   const defaultStatus =
-    nextDb.settings.statuses[0] || 'Not Touched';
+    nextDb.settings?.statuses?.[0] || 'Not Touched';
+
+  if (!nextDb.curriculum || typeof nextDb.curriculum !== 'object') nextDb.curriculum = {};
+  if (!nextDb.sessions || typeof nextDb.sessions !== 'object') nextDb.sessions = {};
+  if (!nextDb.daily || typeof nextDb.daily !== 'object') nextDb.daily = {};
+  if (!nextDb.logs || typeof nextDb.logs !== 'object') {
+    nextDb.logs = {
+      sql: {},
+      aptitude: {},
+      coreCs: {},
+      development: {},
+      applications: {},
+      mocks: {},
+      stories: {},
+      designs: {},
+      prs: {},
+      reviews: {},
+      resumeDefence: {},
+    };
+  }
+  const ensureLogBucket = <K extends keyof LogsCollection>(bucket: K): LogsCollection[K] => {
+    if (!nextDb.logs[bucket] || typeof nextDb.logs[bucket] !== 'object') {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (nextDb.logs as any)[bucket] = {};
+    }
+    return nextDb.logs[bucket];
+  };
 
   const ensureDay = (dateKey: string) => {
     if (!nextDb.daily[dateKey]) {
@@ -405,7 +431,7 @@ export function applySaveLog(
       repoOrLiveUrl: input.repoOrLiveUrl?.trim() || '',
       createdAt: nowMs,
     };
-    nextDb.logs.development[id] = item;
+    ensureLogBucket('development')[id] = item;
     patches[`logs/development/${id}`] = item;
     undo.logBucket = 'development';
     undo.logId = id;
@@ -438,7 +464,7 @@ export function applySaveLog(
       minutes: input.minutes ?? 30,
       createdAt: nowMs,
     };
-    nextDb.logs.coreCs[id] = item;
+    ensureLogBucket('coreCs')[id] = item;
     patches[`logs/coreCs/${id}`] = item;
     undo.logBucket = 'coreCs';
     undo.logId = id;
@@ -455,7 +481,7 @@ export function applySaveLog(
       minutes: Math.max(1, input.minutes),
       createdAt: nowMs,
     };
-    nextDb.logs.aptitude[id] = item;
+    ensureLogBucket('aptitude')[id] = item;
     patches[`logs/aptitude/${id}`] = item;
     undo.logBucket = 'aptitude';
     undo.logId = id;
@@ -473,7 +499,7 @@ export function applySaveLog(
       minutes: input.minutes ?? 25,
       createdAt: nowMs,
     };
-    nextDb.logs.sql[id] = item;
+    ensureLogBucket('sql')[id] = item;
     patches[`logs/sql/${id}`] = item;
     undo.logBucket = 'sql';
     undo.logId = id;
@@ -491,7 +517,7 @@ export function applySaveLog(
       minutes: input.minutes ?? 30,
       createdAt: nowMs,
     };
-    nextDb.logs.prs[id] = item;
+    ensureLogBucket('prs')[id] = item;
     patches[`logs/prs/${id}`] = item;
     undo.logBucket = 'prs';
     undo.logId = id;
@@ -508,7 +534,7 @@ export function applySaveLog(
       minutes: input.minutes ?? 60,
       createdAt: nowMs,
     };
-    nextDb.logs.mocks[id] = item;
+    ensureLogBucket('mocks')[id] = item;
     patches[`logs/mocks/${id}`] = item;
     undo.logBucket = 'mocks';
     undo.logId = id;
