@@ -40,6 +40,9 @@ function dsaStaticRedirectPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), dsaStaticRedirectPlugin()],
+  test: {
+    exclude: ['e2e/**', 'node_modules/**'],
+  },
   build: {
     outDir: 'dist',
     sourcemap: false,
