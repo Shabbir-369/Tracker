@@ -1,3 +1,5 @@
+import { computeNiceAxisMax } from '../engine/analytics';
+
 interface LineSeries {
   label: string;
   color: string;
@@ -15,15 +17,24 @@ interface LineChartProps {
 export function SimpleLineChart({
   labels,
   series,
-  maxY = 460,
+  maxY,
   ariaLabel,
 }: LineChartProps) {
+  const effectiveMaxY = Math.max(
+    1,
+    maxY ?? computeNiceAxisMax(series.flatMap((s) => s.values))
+  );
   const w = 560;
   const h = 180;
   const toX = (i: number) =>
     labels.length <= 1 ? 36 : 36 + (i / (labels.length - 1)) * (w - 56);
-  const toY = (v: number) => h - 24 - (v / maxY) * (h - 40);
-  const ticks = [0, Math.round(maxY / 3), Math.round((maxY * 2) / 3), maxY];
+  const toY = (v: number) => h - 24 - (v / effectiveMaxY) * (h - 40);
+  const ticks = [
+    0,
+    Math.round(effectiveMaxY / 3),
+    Math.round((effectiveMaxY * 2) / 3),
+    effectiveMaxY,
+  ];
 
   return (
     <div className="overflow-x-auto">
@@ -98,26 +109,32 @@ interface BarItem {
 export function SimpleBarChart({ items }: { items: BarItem[] }) {
   const max = Math.max(1, ...items.map((x) => x.value));
   return (
-    <div className="grid grid-flow-col auto-cols-fr gap-2 items-end h-28 pt-2">
-      {items.map((item) => {
-        const pct = item.value === 0 ? 0 : Math.max(4, Math.round((item.value / max) * 100));
-        return (
-          <div key={item.label} className="flex flex-col items-center gap-1 h-full justify-end">
-            <div
-              className="w-full flex-1 flex items-end bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[4px] overflow-hidden"
-              title={item.title || `${item.label}: ${item.value}`}
-            >
+    <div className="flex items-stretch gap-2 h-28 pt-2">
+      <div className="flex flex-col justify-between pb-4 text-[10px] text-[var(--text-muted)] tabular shrink-0 text-right">
+        <span>{max}m</span>
+        <span>0m</span>
+      </div>
+      <div className="flex-1 grid grid-flow-col auto-cols-fr gap-2 items-end h-full">
+        {items.map((item) => {
+          const pct = item.value === 0 ? 0 : Math.max(4, Math.round((item.value / max) * 100));
+          return (
+            <div key={item.label} className="flex flex-col items-center gap-1 h-full justify-end">
               <div
-                className="w-full bg-[var(--accent)]"
-                style={{ height: `${pct}%` }}
-              />
+                className="w-full flex-1 flex items-end bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[4px] overflow-hidden"
+                title={item.title || `${item.label}: ${item.value}`}
+              >
+                <div
+                  className="w-full bg-[var(--accent)]"
+                  style={{ height: `${pct}%` }}
+                />
+              </div>
+              <span className="text-[11px] text-[var(--text-muted)] truncate max-w-full tabular">
+                {item.label}
+              </span>
             </div>
-            <span className="text-[11px] text-[var(--text-muted)] truncate max-w-full tabular">
-              {item.label}
-            </span>
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 }

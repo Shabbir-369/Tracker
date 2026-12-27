@@ -11,6 +11,7 @@ import {
   summarizeProblemSessions,
 } from '../engine/dsa';
 import {
+  buildDsaTrajectoryPoints,
   compute14DayForecast,
   computeRecoveryOptions,
   computeRunningStatus,
@@ -133,16 +134,14 @@ export function ProgressPage() {
     );
   }
 
-  const months = effectivePlan.monthlyTargets.map((m, i) => {
-    const baseNum = parseInt(db.plan.base!.monthlyTargets[i]?.DSA || '0', 10) || 0;
-    const curNum = parseInt(m.DSA, 10) || 0;
-    const monthEnd = `2027-${String(i + 1).padStart(2, '0')}-31`;
-    let actual = 0;
-    for (const s of summaries.values()) {
-      if (s.firstSolvedDate && s.firstSolvedDate <= monthEnd) actual++;
-    }
-    return { label: m['End of'], base: baseNum, current: curNum, actual };
-  });
+  const months = buildDsaTrajectoryPoints(
+    effectivePlan,
+    db.plan.base,
+    db.sessions,
+    semantics,
+    today
+  );
+  const trajectoryTarget = Math.max(0, ...months.map((m) => m.current)) || 450;
 
   const sqlDone = Object.keys(db.logs.sql || {}).length;
   const aptLogs = Object.values(db.logs.aptitude || {});
@@ -203,7 +202,9 @@ export function ProgressPage() {
       {/* DSA Trajectory */}
       <section className="border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] p-4 space-y-2">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-[18px] font-semibold">DSA trajectory (450 target)</h2>
+          <h2 className="text-[18px] font-semibold">
+            DSA trajectory ({trajectoryTarget} target)
+          </h2>
           <span className="text-[13px] text-[var(--text-muted)] tabular">
             {running?.actualSolved ?? 0} solved · {hintFree.sharePct}% without hint
           </span>

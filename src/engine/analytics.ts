@@ -1,7 +1,7 @@
 import type { PlanChange, PlanSeed } from '../types/plan';
 import type { DailyLog, LogsCollection } from '../types/logs';
 import type { SessionRecord, StatusSemantic } from '../types/tracker';
-import { addDaysIST, daysBetweenIST, isSundayIST } from './dates';
+import { addDaysIST, daysBetweenIST, daysInMonthIST, isSundayIST } from './dates';
 import {
   countSundayResolveAttempts,
   countUniqueNewProblemsSolved,
@@ -231,6 +231,85 @@ export interface RuleSuggestion {
  * 2. Fewer than 3 of 5 re-solves logged on the latest Sunday -> suggest pausing new problems for 2 days
  * 3. 130+ applications and 0 replies by 15 Mar 2027, OR reply rate < 5% on >= 20 apps -> flag resume
  */
+const MONTH_ABBR: Record<string, number> = {
+  jan: 1,
+  feb: 2,
+  mar: 3,
+  apr: 4,
+  may: 5,
+  jun: 6,
+  jul: 7,
+  aug: 8,
+  sep: 9,
+  oct: 10,
+  nov: 11,
+  dec: 12,
+};
+
+export interface TrajectoryPoint {
+  label: string;
+  milestoneDate: string;
+  base: number;
+  current: number;
+  actual: number;
+}
+
+export function buildDsaTrajectoryPoints(
+  effectivePlan: PlanSeed,
+  basePlan: PlanSeed | null | undefined,
+  sessions: Record<string, SessionRecord>,
+  semantics: Record<string, StatusSemantic>,
+  upToDate: string
+): TrajectoryPoint[] {
+  const summaries = summarizeProblemSessions(sessions, semantics, upToDate);
+  const startParts = (effectivePlan.start || '2027-01-01').split('-').map(Number);
+  let curYear = Number.isFinite(startParts[0]) ? startParts[0]! : 2027;
+  let prevMonth = 0;
+
+  return (effectivePlan.monthlyTargets || []).map((m, i) => {
+    const rawLabel = String(m['End of'] || '').trim();
+    let milestoneDate: string;
+
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawLabel)) {
+      milestoneDate = rawLabel;
+    } else if (/^\d{4}-\d{2}$/.test(rawLabel)) {
+      const [y, mo] = rawLabel.split('-').map(Number);
+      const dim = daysInMonthIST(y!, mo!);
+      milestoneDate = `${rawLabel}-${String(dim).padStart(2, '0')}`;
+    } else {
+      const monthKey = rawLabel.slice(0, 3).toLowerCase();
+      const monthNum = MONTH_ABBR[monthKey] ?? ((prevMonth % 12) + 1);
+      if (prevMonth > 0 && monthNum <= prevMonth) {
+        curYear++;
+      }
+      prevMonth = monthNum;
+      const dim = daysInMonthIST(curYear, monthNum);
+      milestoneDate = `${curYear}-${String(monthNum).padStart(2, '0')}-${String(dim).padStart(2, '0')}`;
+    }
+
+    const baseNum = parseInt(basePlan?.monthlyTargets?.[i]?.DSA || '0', 10) || 0;
+    const curNum = parseInt(m.DSA, 10) || 0;
+    let actual = 0;
+    for (const s of summaries.values()) {
+      if (s.firstSolvedDate && s.firstSolvedDate <= milestoneDate) actual++;
+    }
+    return {
+      label: rawLabel,
+      milestoneDate,
+      base: baseNum,
+      current: curNum,
+      actual,
+    };
+  });
+}
+
+export function computeNiceAxisMax(values: number[]): number {
+  const rawMax = Math.max(0, ...values.filter((v) => Number.isFinite(v)));
+  if (rawMax <= 0) return 12;
+  const step = rawMax <= 30 ? 3 : rawMax <= 150 ? 15 : 30;
+  return Math.max(step, Math.ceil(rawMax / step) * step);
+}
+
 export function evaluatePlanRules(
   dateKey: string,
   plan: PlanSeed,
