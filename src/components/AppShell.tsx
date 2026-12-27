@@ -14,9 +14,15 @@ import {
   Pause,
   Square,
   X,
+  Maximize2,
+  Timer,
 } from 'lucide-react';
 import { useTracker } from '../data/repository';
 import type { LogSheetPrefill } from './LogSheet';
+import { TimerFocusSheet } from './TimerFocusSheet';
+import { Sheet } from '../ui/Sheet';
+import { Button } from '../ui/Button';
+import { useToast } from '../ui/Toast';
 
 interface AppShellProps {
   children: ReactNode;
@@ -51,9 +57,14 @@ export function AppShell({ children, onOpenLogSheet, onOpenSearch }: AppShellPro
     displayName,
     passingYear,
     signInWithGoogle,
+    startTimer,
     toggleTimerPause,
     discardTimer,
   } = useTracker();
+  const { showToast } = useToast();
+
+  const [focusOpen, setFocusOpen] = useState(false);
+  const [over3hOpen, setOver3hOpen] = useState(false);
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     if (typeof window === 'undefined') return 'light';
@@ -86,19 +97,53 @@ export function AppShell({ children, onOpenLogSheet, onOpenSearch }: AppShellPro
     return Math.max(0, total);
   })();
 
-  const handleStopTimer = () => {
+  const openStopLogSheet = (minutesOverride?: number) => {
     const t = db.activeTimer;
     if (!t) return;
+    const mins = minutesOverride ?? Math.max(1, Math.round(timerSeconds / 60));
     onOpenLogSheet({
       kind: t.type === 'study' ? 'study' : 'dsa',
+      date: t.date,
+      taskId: t.taskId,
       problemId: t.problemId,
       problemName: t.problemName || undefined,
+      url: t.link,
       topicId: t.topicId,
       subtopicId: t.subtopicId,
       label: t.label,
-      durationMinutes: Math.max(1, Math.round(timerSeconds / 60)),
+      notes: t.notes,
+      durationMinutes: mins,
       fromTimer: true,
     });
+  };
+
+  const handleStopTimer = () => {
+    if (!db.activeTimer) return;
+    if (timerSeconds > 10800) {
+      setOver3hOpen(true);
+      return;
+    }
+    openStopLogSheet();
+  };
+
+  const handleHeaderStartTimer = async () => {
+    if (db.activeTimer) {
+      setFocusOpen(true);
+      return;
+    }
+    try {
+      await startTimer({
+        type: 'study',
+        topicId: 'general',
+        subtopicId: 'general',
+        label: 'Focus session',
+        estimateMinutes: 25,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Timer already running', {
+        tone: 'error',
+      });
+    }
   };
 
   const toggleTheme = () => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
@@ -150,6 +195,16 @@ export function AppShell({ children, onOpenLogSheet, onOpenSearch }: AppShellPro
         </nav>
 
         <div className="p-3 border-t border-[var(--border)] space-y-2">
+          {!db.activeTimer && (
+            <button
+              type="button"
+              onClick={() => void handleHeaderStartTimer()}
+              className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-[13px] font-medium bg-[var(--accent)] text-[var(--accent-fg)] rounded-[var(--radius)] hover:opacity-90"
+            >
+              <Timer className="w-3.5 h-3.5" />
+              <span>Start timer</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenSearch}
@@ -206,6 +261,15 @@ export function AppShell({ children, onOpenLogSheet, onOpenSearch }: AppShellPro
         <header className="md:hidden sticky top-0 z-30 flex items-center justify-between px-4 py-3 bg-[var(--surface)] border-b border-[var(--border)]">
           <span className="text-[15px] font-semibold">Placement 2027</span>
           <div className="flex items-center gap-2">
+            {!db.activeTimer && (
+              <button
+                type="button"
+                onClick={() => void handleHeaderStartTimer()}
+                className="px-2.5 py-1 text-[13px] font-medium bg-[var(--accent)] text-[var(--accent-fg)] rounded-[var(--radius)] inline-flex items-center gap-1"
+              >
+                <Timer className="w-3.5 h-3.5" /> Start
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenSearch}
@@ -251,6 +315,19 @@ export function AppShell({ children, onOpenLogSheet, onOpenSearch }: AppShellPro
               <span className="font-mono text-[15px] font-semibold tabular">
                 {formatClock(timerSeconds)}
               </span>
+              {db.activeTimer.estimateMinutes && (
+                <span className="text-[13px] text-[var(--text-muted)] tabular hidden sm:inline">
+                  / {db.activeTimer.estimateMinutes}m
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setFocusOpen(true)}
+                className="px-2 py-1 text-[13px] border border-[var(--border)] rounded-[var(--radius)] hover:bg-[var(--surface-subtle)] inline-flex items-center gap-1"
+                title="Focus view"
+              >
+                <Maximize2 className="w-3.5 h-3.5" /> Focus
+              </button>
               <button
                 type="button"
                 onClick={() => void toggleTimerPause()}
@@ -329,6 +406,47 @@ export function AppShell({ children, onOpenLogSheet, onOpenSearch }: AppShellPro
           );
         })}
       </nav>
+
+      <TimerFocusSheet
+        open={focusOpen}
+        elapsedSeconds={timerSeconds}
+        onClose={() => setFocusOpen(false)}
+        onStop={handleStopTimer}
+      />
+
+      <Sheet
+        open={over3hOpen}
+        onClose={() => setOver3hOpen(false)}
+        title="Timer ran over 3 hours"
+        subtitle={`Elapsed time is ${formatClock(timerSeconds)}. Confirm before saving.`}
+      >
+        <div className="space-y-4">
+          <p className="text-[13px] text-[var(--text-muted)]">
+            Did you study for the full duration, or did you leave the timer running?
+          </p>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              size="sm"
+              onClick={() => {
+                setOver3hOpen(false);
+                openStopLogSheet(180);
+              }}
+            >
+              Cap at 3h (180m)
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                setOver3hOpen(false);
+                openStopLogSheet();
+              }}
+            >
+              Save full {Math.round(timerSeconds / 60)}m
+            </Button>
+          </div>
+        </div>
+      </Sheet>
     </div>
   );
 }

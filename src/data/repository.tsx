@@ -104,7 +104,12 @@ export interface TrackerContextValue {
     subtopicName?: string;
     problemName?: string | null;
     label?: string;
+    link?: string;
+    taskId?: string;
+    date?: string;
+    estimateMinutes?: number;
   }) => Promise<void>;
+  updateTimerNotes: (notes: string) => Promise<void>;
   toggleTimerPause: () => Promise<void>;
   discardTimer: () => Promise<void>;
   clearActiveTimerAfterSave: () => Promise<void>;
@@ -395,6 +400,10 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         subtopicName: params.subtopicName || '',
         problemName: params.problemName ?? null,
         label: params.label || '',
+        link: params.link || '',
+        taskId: params.taskId,
+        date: params.date,
+        estimateMinutes: params.estimateMinutes,
         status: null,
         notes: '',
         startedAt: now,
@@ -407,6 +416,20 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         commitLocal((prev) => ({ ...prev, activeTimer: timer }));
       } else {
         await applyPatches({ activeTimer: timer });
+      }
+    },
+    [db.activeTimer, mode, commitLocal, applyPatches]
+  );
+
+  const updateTimerNotes = useCallback(
+    async (notes: string) => {
+      const t = db.activeTimer;
+      if (!t) return;
+      const next: ActiveTimer = { ...t, notes, updatedAt: Date.now() };
+      if (mode === 'local') {
+        commitLocal((prev) => ({ ...prev, activeTimer: next }));
+      } else {
+        await applyPatches({ 'activeTimer/notes': notes, 'activeTimer/updatedAt': next.updatedAt });
       }
     },
     [db.activeTimer, mode, commitLocal, applyPatches]
@@ -969,6 +992,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     saveLog,
     undoLog,
     startTimer,
+    updateTimerNotes,
     toggleTimerPause,
     discardTimer,
     clearActiveTimerAfterSave,

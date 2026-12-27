@@ -32,6 +32,7 @@ export interface LogSheetPrefill {
   title?: string;
   durationMinutes?: number;
   status?: string;
+  notes?: string;
   fromTimer?: boolean;
 }
 
@@ -124,7 +125,7 @@ export function LogSheet({ open, prefill, onClose }: LogSheetProps) {
     setTitle(prefill?.problemName || prefill?.title || prefill?.label || '');
     setMinutes(String(prefill?.durationMinutes ?? 25));
     setStatus(prefill?.status || defaultSolvedStatus);
-    setNotes('');
+    setNotes(prefill?.notes || '');
     setMistakeNote('');
     setFillerWpm('');
     setOneFix('');

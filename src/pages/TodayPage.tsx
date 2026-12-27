@@ -121,6 +121,32 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
   const progressPct =
     visibleTasks.length === 0 ? 0 : Math.round((doneCount / visibleTasks.length) * 100);
 
+  const handleStartTaskTimer = async (task: ScheduledTask) => {
+    try {
+      const firstProb = task.problems?.[0];
+      const slug = firstProb ? extractSlug(firstProb.slug || firstProb.url) : undefined;
+      const matched = slug ? curriculumBySlug.get(slug) : undefined;
+      await startTimer({
+        type: task.area === 'dsa_new' || task.area === 'dsa_resolve' ? 'problem' : 'study',
+        topicId: matched?.topicId || 'general',
+        subtopicId: matched?.subtopicId || 'general',
+        problemId: matched?.problemId || null,
+        topicName: matched?.topicName || task.area,
+        subtopicName: matched?.subtopicName || '',
+        problemName: matched?.problem.name || firstProb?.slug || null,
+        label: task.title,
+        link: matched?.problem.link || firstProb?.url,
+        taskId: task.id,
+        date: selectedDate,
+        estimateMinutes: task.estimateMinutes,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'A timer is already running', {
+        tone: 'error',
+      });
+    }
+  };
+
   const handleDoneClick = (task: ScheduledTask) => {
     if (task.area === 'setup') {
       void saveLog({
@@ -360,6 +386,15 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
                     </span>
                   ) : (
                     <>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => void handleStartTaskTimer(task)}
+                        title="Start timer"
+                        aria-label={`Start timer for ${task.title}`}
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                      </Button>
                       <Button size="sm" onClick={() => handleDoneClick(task)}>
                         Done
                       </Button>

@@ -79,6 +79,10 @@ export interface ActiveTimer {
   subtopicName?: string;
   problemName?: string | null;
   label?: string;
+  link?: string;
+  taskId?: string;
+  date?: string;
+  estimateMinutes?: number;
   status?: ProblemStatus | null;
   notes?: string;
   startedAt: number;

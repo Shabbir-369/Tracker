@@ -524,7 +524,16 @@ export function DsaPage({ onOpenLogSheet }: DsaPageProps) {
                                                 topicName: t.name,
                                                 subtopicName: s.name,
                                                 problemName: p.name,
-                                              })
+                                                link: p.link,
+                                                estimateMinutes: 25,
+                                              }).catch((err) =>
+                                                showToast(
+                                                  err instanceof Error
+                                                    ? err.message
+                                                    : 'Timer already running',
+                                                  { tone: 'error' }
+                                                )
+                                              )
                                             }
                                             title="Start timer"
                                           >
