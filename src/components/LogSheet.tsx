@@ -136,7 +136,6 @@ export function LogSheet({ open, prefill, onClose }: LogSheetProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving || savingRef.current) return;
-    savingRef.current = true;
     setError('');
 
     const mins = Math.max(1, Number(minutes) || 25);
@@ -284,6 +283,7 @@ export function LogSheet({ open, prefill, onClose }: LogSheetProps) {
       };
     }
 
+    savingRef.current = true;
     setSaving(true);
     try {
       const undo = await saveLog(input);
