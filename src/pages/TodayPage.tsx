@@ -110,6 +110,17 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
   const [slowedDown, setSlowedDown] = useState('');
   const [nextFocus, setNextFocus] = useState('');
 
+  const savedSundayReview = useMemo(() => {
+    const reviews = Object.values(db.logs.reviews || {});
+    return reviews.find((r) => r.date === selectedDate) || null;
+  }, [db.logs.reviews, selectedDate]);
+
+  useEffect(() => {
+    setWorkedWell(savedSundayReview?.workedWell || '');
+    setSlowedDown(savedSundayReview?.slowedDown || '');
+    setNextFocus(savedSundayReview?.nextWeekFocus || '');
+  }, [savedSundayReview, selectedDate]);
+
   const semantics = db.settings.statusSemantics;
   const curriculumBySlug = useMemo(
     () => indexCurriculumBySlug(db.curriculum),
@@ -488,12 +499,9 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
         workedWell: workedWell.trim(),
         slowedDown: slowedDown.trim(),
         nextWeekFocus: nextFocus.trim(),
-        acceptedSuggestions: [],
-        createdAt: Date.now(),
+        acceptedSuggestions: savedSundayReview?.acceptedSuggestions || [],
+        createdAt: savedSundayReview?.createdAt || Date.now(),
       });
-      setWorkedWell('');
-      setSlowedDown('');
-      setNextFocus('');
       showToast('Sunday review saved', { tone: 'success' });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to save review', {

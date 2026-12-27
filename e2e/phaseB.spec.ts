@@ -188,4 +188,39 @@ test.describe('Phase B broken controls', () => {
     });
     expect(savedAfterBlur).toBe(180);
   });
+
+  test('B6: Sunday review loads the saved review across reloads and date changes', async ({
+    page,
+  }) => {
+    await page.goto('/settings');
+    await page
+      .locator('input[type="file"]')
+      .first()
+      .setInputFiles(path.resolve(process.cwd(), 'plan-seed.json'));
+    await expect(page.getByText('plan-seed.json imported')).toBeVisible();
+
+    await page.getByRole('link', { name: 'Today' }).first().click();
+    // 2027-01-03 is a Sunday in Week 1
+    await page.getByLabel('Select date').fill('2027-01-03');
+    await expect(page.getByText('Sunday review · Week 1')).toBeVisible();
+
+    await page.getByPlaceholder('1. What worked well this week?').fill('Solved daily sets');
+    await page.getByPlaceholder('2. What slowed you down?').fill('DP transitions');
+    await page.getByPlaceholder('3. #1 focus for next week').fill('Timed re-solves');
+    await page.getByRole('button', { name: 'Save weekly review' }).click();
+    await expect(page.getByText('Sunday review saved')).toBeVisible();
+
+    // Saved text must remain visible and reload on navigation/date re-select
+    await page.reload();
+    await page.getByLabel('Select date').fill('2027-01-03');
+    await expect(page.getByPlaceholder('1. What worked well this week?')).toHaveValue(
+      'Solved daily sets'
+    );
+    await expect(page.getByPlaceholder('2. What slowed you down?')).toHaveValue(
+      'DP transitions'
+    );
+    await expect(page.getByPlaceholder('3. #1 focus for next week')).toHaveValue(
+      'Timed re-solves'
+    );
+  });
 });
