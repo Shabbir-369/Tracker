@@ -216,6 +216,18 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
     [db.sessions, db.logs, db.daily, selectedDate]
   );
 
+  const weeklyAreasDisplayed = useMemo(() => {
+    if (!weeklySummary) return [];
+    if (showAllWeeklyAreas) return weeklySummary.areas;
+    return [...weeklySummary.areas]
+      .sort((a, b) => {
+        const ra = a.target <= 0 ? -1 : a.remaining <= 0 ? 0 : a.remaining / a.target;
+        const rb = b.target <= 0 ? -1 : b.remaining <= 0 ? 0 : b.remaining / b.target;
+        return rb - ra || b.remaining - a.remaining || b.target - a.target;
+      })
+      .slice(0, 3);
+  }, [weeklySummary, showAllWeeklyAreas]);
+
   if (!effectivePlan || !schedule || !running || !milestone) {
     return (
       <div className="max-w-[760px] mx-auto space-y-6">
@@ -604,18 +616,6 @@ export function TodayPage({ onOpenLogSheet }: TodayPageProps) {
       : milestone.severity === 'amber'
         ? 'bg-[var(--status-amber)]'
         : 'bg-[var(--status-green)]';
-
-  const weeklyAreasDisplayed = useMemo(() => {
-    if (!weeklySummary) return [];
-    if (showAllWeeklyAreas) return weeklySummary.areas;
-    return [...weeklySummary.areas]
-      .sort((a, b) => {
-        const ra = a.target <= 0 ? -1 : a.remaining <= 0 ? 0 : a.remaining / a.target;
-        const rb = b.target <= 0 ? -1 : b.remaining <= 0 ? 0 : b.remaining / b.target;
-        return rb - ra || b.remaining - a.remaining || b.target - a.target;
-      })
-      .slice(0, 3);
-  }, [weeklySummary, showAllWeeklyAreas]);
 
   return (
     <div className="max-w-[760px] mx-auto space-y-4">

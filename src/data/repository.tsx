@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -55,6 +56,7 @@ import {
   CURRENT_SCHEMA_VERSION,
   exportDatabaseJson,
   fetchAndBuildOfficialA2Z,
+  normalizeUserDatabase,
   OFFICIAL_A2Z_SOURCE,
   rebuildLatestStatusesInCurriculum,
   validateBackupJson,
@@ -96,15 +98,10 @@ function loadLocalDb(): UserDatabase {
     const raw = window.localStorage.getItem(LOCAL_DB_KEY);
     if (!raw) return createEmptyDatabase();
     const parsed = JSON.parse(raw) as Partial<UserDatabase>;
-    const base = createEmptyDatabase();
-    return {
-      ...base,
+    return normalizeUserDatabase({
       ...parsed,
       meta: { ...(parsed.meta || {}), lastSnapshotTime: undefined },
-      settings: { ...base.settings, ...(parsed.settings || {}) },
-      plan: { ...base.plan, ...(parsed.plan || {}) },
-      logs: { ...base.logs, ...(parsed.logs || {}) },
-    };
+    });
   } catch {
     return createEmptyDatabase();
   }
@@ -214,8 +211,26 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(!!clients);
   const [connected, setConnected] = useState<boolean>(!clients);
-  const [db, setDb] = useState<UserDatabase>(() =>
+  const [db, setDbState] = useState<UserDatabase>(() =>
     clients ? createEmptyDatabase() : loadLocalDb()
+  );
+  const dbRef = useRef<UserDatabase>(db);
+  const inflightMutationsRef = useRef<number>(0);
+  const flushingQueueRef = useRef<boolean>(false);
+  const setDb = useCallback(
+    (updater: UserDatabase | ((prev: UserDatabase) => UserDatabase)) => {
+      if (typeof updater === 'function') {
+        setDbState((prev) => {
+          const next = updater(prev);
+          dbRef.current = next;
+          return next;
+        });
+      } else {
+        dbRef.current = updater;
+        setDbState(updater);
+      }
+    },
+    []
   );
   const [remoteLoaded, setRemoteLoaded] = useState<boolean>(!clients);
   const [pendingQueueCount, setPendingQueueCount] = useState<number>(0);
@@ -234,43 +249,48 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
   }, [db]);
 
   const flushQueue = useCallback(async () => {
-    if (!clients || !user) return;
+    if (!clients || !user || flushingQueueRef.current) return;
     const queue = loadOfflineQueue(user.uid);
     setPendingQueueCount(queue.length);
     if (queue.length === 0) return;
 
+    flushingQueueRef.current = true;
     setSaveState('saving');
     setLastSaveError(null);
     let fatalError: string | null = null;
-    for (const item of queue) {
-      try {
-        const targetRef = ref(clients.db, `users/${user.uid}/${item.path}`);
-        if (item.op === 'set' || item.op === 'push_idempotent') {
-          await set(targetRef, item.payload);
-        } else if (item.op === 'update') {
-          await update(targetRef, item.payload as Record<string, unknown>);
-        }
-        removeOfflineMutation(user.uid, item.clientMutationId);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (/invalid key|contains undefined|permission_denied/i.test(msg)) {
-          // Drop permanently malformed queued patches (e.g. from older versions)
+    try {
+      for (const item of queue) {
+        try {
+          const targetRef = ref(clients.db, `users/${user.uid}/${item.path}`);
+          if (item.op === 'set' || item.op === 'push_idempotent') {
+            await set(targetRef, item.payload);
+          } else if (item.op === 'update') {
+            await update(targetRef, item.payload as Record<string, unknown>);
+          }
           removeOfflineMutation(user.uid, item.clientMutationId);
-          fatalError = msg;
-          continue;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/invalid key|contains undefined|permission_denied/i.test(msg)) {
+            // Drop permanently malformed queued patches (e.g. from older versions)
+            removeOfflineMutation(user.uid, item.clientMutationId);
+            fatalError = msg;
+            continue;
+          }
+          break;
         }
-        break;
       }
-    }
-    const remaining = loadOfflineQueue(user.uid);
-    setPendingQueueCount(remaining.length);
-    if (remaining.length > 0) {
-      setSaveState('waiting');
-    } else if (fatalError) {
-      setSaveState('failed');
-      setLastSaveError(fatalError);
-    } else {
-      setSaveState('saved');
+      const remaining = loadOfflineQueue(user.uid);
+      setPendingQueueCount(remaining.length);
+      if (remaining.length > 0) {
+        setSaveState('waiting');
+      } else if (fatalError) {
+        setSaveState('failed');
+        setLastSaveError(fatalError);
+      } else {
+        setSaveState('saved');
+      }
+    } finally {
+      flushingQueueRef.current = false;
     }
   }, [clients, user]);
 
@@ -390,23 +410,15 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       const unsub = onValue(childRef, (snap) => {
         const val = snap.val();
         setDb((prev) => {
-          const empty = createEmptyDatabase();
-          const next = { ...prev };
+          const nextRaw: Record<string, unknown> = { ...prev };
           if (key === 'schemaVersion') {
-            next.schemaVersion = typeof val === 'number' ? val : empty.schemaVersion;
-          } else if (key === 'settings') {
-            next.settings = { ...empty.settings, ...(val || {}) };
-          } else if (key === 'plan') {
-            next.plan = { ...empty.plan, ...(val || {}) };
-          } else if (key === 'logs') {
-            next.logs = { ...empty.logs, ...(val || {}) };
+            nextRaw.schemaVersion = typeof val === 'number' ? val : 1;
           } else if (key === 'activeTimer') {
-            next.activeTimer = val ?? null;
-          } else if (key === 'curriculum' || key === 'sessions' || key === 'meta' || key === 'daily') {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            (next as any)[key] = val || {};
+            nextRaw.activeTimer = val ?? null;
+          } else {
+            nextRaw[key] = val ?? {};
           }
-          return next;
+          return normalizeUserDatabase(nextRaw);
         });
         loadedKeys.add(key);
         if (loadedKeys.size === WORKING_DB_KEYS.length) {
@@ -486,7 +498,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       patches: Record<string, unknown>,
       opts: { forceSnapshot?: boolean; mutationId?: string } = {}
     ) => {
-      const prevDb = db;
+      const prevDb = dbRef.current;
       const { nextDb, commitEntry, rtdbPatches } = buildCommitUpdate(prevDb, message, patches, {
         forceSnapshot: opts.forceSnapshot,
       });
@@ -510,35 +522,43 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         if (historyLoaded) {
           setHistoryCommits((prev) => ({ ...prev, [commitEntry.id]: commitEntry }));
         }
+        inflightMutationsRef.current++;
         try {
           await applyPatches(rtdbPatches, opts.mutationId);
         } catch (err) {
           setDb(prevDb);
           throw err;
+        } finally {
+          inflightMutationsRef.current = Math.max(0, inflightMutationsRef.current - 1);
         }
       }
     },
-    [db, mode, user, historyLoaded, applyPatches]
+    [mode, user, historyLoaded, applyPatches, setDb]
   );
 
-  // Detect external edits (e.g. Firebase Console) or missing baseline snapshot ONLY after remoteLoaded
+  // Detect external edits (e.g. Firebase Console) or missing baseline snapshot ONLY after settled remoteLoaded
   useEffect(() => {
     if (authLoading || !remoteLoaded) return;
     if (mode === 'firebase' && !user) return;
-    const hasCommits = (db.meta?.lastCommitSeq || 0) > 0 || Object.keys(db.commits || {}).length > 0;
-    const currentDigest = computeStateDigest(db);
-    const savedDigest = db.meta?.lastCommitDigest;
+    const timer = window.setTimeout(() => {
+      if (inflightMutationsRef.current > 0) return;
+      const cur = dbRef.current;
+      const hasCommits = (cur.meta?.lastCommitSeq || 0) > 0 || Object.keys(cur.commits || {}).length > 0;
+      const currentDigest = computeStateDigest(cur);
+      const savedDigest = cur.meta?.lastCommitDigest;
 
-    if (!hasCommits && (Object.keys(db.sessions || {}).length > 0 || !!db.plan?.base)) {
-      void commitMutation('Baseline snapshot', {}, { forceSnapshot: true });
-    } else if (savedDigest && savedDigest !== currentDigest) {
-      void commitMutation(
-        'External edit detected (outside app UI)',
-        {},
-        { forceSnapshot: true }
-      );
-    }
-  }, [authLoading, remoteLoaded, mode, user, db.meta?.lastCommitDigest, db.meta?.lastCommitSeq]);
+      if (!hasCommits && (Object.keys(cur.sessions || {}).length > 0 || !!cur.plan?.base)) {
+        void commitMutation('Baseline snapshot', {}, { forceSnapshot: true });
+      } else if (savedDigest && savedDigest !== currentDigest) {
+        void commitMutation(
+          'External edit detected (outside app UI)',
+          {},
+          { forceSnapshot: true }
+        );
+      }
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [authLoading, remoteLoaded, mode, user, db, commitMutation]);
 
   const loadHistoryPage = useCallback(
     async (limit = 30, reset = false): Promise<Record<string, CommitEntry>> => {
@@ -587,7 +607,8 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       const code = (err as { code?: string })?.code;
       if (
         code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment'
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/internal-error'
       ) {
         await signInWithRedirect(clients.auth, clients.provider);
       } else {
@@ -604,7 +625,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
 
   const saveLog = useCallback(
     async (input: LogInput): Promise<UndoToken> => {
-      const { undo, patches } = applySaveLog(db, input);
+      const { undo, patches } = applySaveLog(dbRef.current, input);
       const label =
         input.kind === 'dsa'
           ? `Log DSA: ${input.problemName} (${input.status})`
@@ -628,15 +649,15 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       });
       return undo;
     },
-    [db, commitMutation]
+    [commitMutation]
   );
 
   const undoLog = useCallback(
     async (undo: UndoToken) => {
-      const { patches } = applyUndoLog(db, undo);
+      const { patches } = applyUndoLog(dbRef.current, undo);
       await commitMutation('Undo last log', patches);
     },
-    [db, commitMutation]
+    [commitMutation]
   );
 
   const startTimer = useCallback<TrackerContextValue['startTimer']>(
@@ -670,28 +691,36 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       if (mode === 'local') {
         commitLocal((prev) => ({ ...prev, activeTimer: timer }));
       } else {
-        await applyPatches({ activeTimer: timer });
+        const prevTimer = dbRef.current.activeTimer;
+        setDb((prev) => ({ ...prev, activeTimer: timer }));
+        try {
+          await applyPatches({ activeTimer: timer });
+        } catch (err) {
+          setDb((prev) => ({ ...prev, activeTimer: prevTimer }));
+          throw err;
+        }
       }
     },
-    [db.activeTimer, mode, commitLocal, applyPatches]
+    [db.activeTimer, mode, commitLocal, applyPatches, setDb]
   );
 
   const updateTimerNotes = useCallback(
     async (notes: string) => {
-      const t = db.activeTimer;
+      const t = dbRef.current.activeTimer;
       if (!t) return;
       const next: ActiveTimer = { ...t, notes, updatedAt: Date.now() };
       if (mode === 'local') {
         commitLocal((prev) => ({ ...prev, activeTimer: next }));
       } else {
+        setDb((prev) => ({ ...prev, activeTimer: next }));
         await applyPatches({ 'activeTimer/notes': notes, 'activeTimer/updatedAt': next.updatedAt });
       }
     },
-    [db.activeTimer, mode, commitLocal, applyPatches]
+    [mode, commitLocal, applyPatches, setDb]
   );
 
   const toggleTimerPause = useCallback(async () => {
-    const t = db.activeTimer;
+    const t = dbRef.current.activeTimer;
     if (!t) return;
     const now = Date.now();
     const next: ActiveTimer = t.isPaused
@@ -708,17 +737,19 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     if (mode === 'local') {
       commitLocal((prev) => ({ ...prev, activeTimer: next }));
     } else {
+      setDb((prev) => ({ ...prev, activeTimer: next }));
       await applyPatches({ activeTimer: next });
     }
-  }, [db.activeTimer, mode, commitLocal, applyPatches]);
+  }, [mode, commitLocal, applyPatches, setDb]);
 
   const clearActiveTimerAfterSave = useCallback(async () => {
     if (mode === 'local') {
       commitLocal((prev) => ({ ...prev, activeTimer: null }));
     } else if (clients && user) {
+      setDb((prev) => ({ ...prev, activeTimer: null }));
       await applyPatches({ activeTimer: null });
     }
-  }, [mode, commitLocal, clients, user, applyPatches]);
+  }, [mode, commitLocal, clients, user, applyPatches, setDb]);
 
   const discardTimer = clearActiveTimerAfterSave;
 
@@ -818,15 +849,60 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       if (!reconstructed) {
         throw new Error('Could not reconstruct state for that commit.');
       }
+      const norm = normalizeUserDatabase(reconstructed);
       const targetCommit = pool[commitId];
       const patches: Record<string, unknown> = {
-        curriculum: reconstructed.curriculum ?? {},
-        sessions: reconstructed.sessions ?? {},
-        plan: reconstructed.plan ?? { base: null, changes: {} },
-        daily: reconstructed.daily ?? {},
-        logs: reconstructed.logs ?? {},
-        settings: reconstructed.settings ?? db.settings,
+        curriculum: norm.curriculum,
+        sessions: norm.sessions,
+        'plan/base': norm.plan.base,
+        daily: norm.daily,
+        logs: norm.logs,
+        settings: norm.settings,
       };
+      // plan/changes/$changeId is append-only under database.rules.json; add missing changes or compensating reverts
+      const curChanges = dbRef.current.plan?.changes || {};
+      const targetChanges = norm.plan.changes || {};
+      for (const [cid, ch] of Object.entries(targetChanges)) {
+        if (!curChanges[cid]) {
+          patches[`plan/changes/${cid}`] = ch;
+        }
+      }
+      const getFieldVal = (changesMap: Record<string, PlanChange>, field: string): unknown => {
+        const sorted = Object.values(changesMap)
+          .filter((c) => c.field === field)
+          .sort((a, b) => Number(a.createdAt) - Number(b.createdAt));
+        if (sorted.length > 0) return sorted[sorted.length - 1]!.newValue;
+        // Fallback to value in norm.plan.base
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let cursor: any = norm.plan.base;
+        for (const part of field.split('.')) {
+          if (cursor && typeof cursor === 'object' && part in cursor) cursor = cursor[part];
+          else return undefined;
+        }
+        return cursor;
+      };
+      const allFields = new Set([
+        ...Object.values(curChanges).map((c) => c.field),
+        ...Object.values(targetChanges).map((c) => c.field),
+      ]);
+      const nowRev = Date.now();
+      let revIdx = 0;
+      for (const field of allFields) {
+        const curVal = getFieldVal(curChanges, field);
+        const tgtVal = getFieldVal(targetChanges, field);
+        if (JSON.stringify(curVal) !== JSON.stringify(tgtVal) && tgtVal !== undefined) {
+          const revId = makeId(`chg_rst_${revIdx++}`);
+          patches[`plan/changes/${revId}`] = {
+            id: revId,
+            date: new Date(nowRev).toISOString().slice(0, 10),
+            field,
+            oldValue: (curVal as string | number) ?? '',
+            newValue: tgtVal as string | number,
+            reason: `Restore to #${targetCommit?.seq ?? '?'}`,
+            createdAt: nowRev + revIdx,
+          } satisfies PlanChange;
+        }
+      }
       await commitMutation(
         `Restore to #${targetCommit?.seq ?? '?'} (${targetCommit?.message ?? commitId})`,
         patches

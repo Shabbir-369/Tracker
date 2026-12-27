@@ -32,7 +32,15 @@ export function getFirebaseClients(): FirebaseClients | null {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
 
-  if (import.meta.env.VITE_USE_FIREBASE_EMULATOR === 'true') {
+  const isLocalHost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
+  const runtimeEmulator =
+    isLocalHost &&
+    (window as unknown as { __PLACEMENT_USE_EMULATOR__?: boolean })
+      .__PLACEMENT_USE_EMULATOR__ === true;
+
+  if (import.meta.env.VITE_USE_FIREBASE_EMULATOR === 'true' || runtimeEmulator) {
     try {
       connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
       connectDatabaseEmulator(db, '127.0.0.1', 9000);
