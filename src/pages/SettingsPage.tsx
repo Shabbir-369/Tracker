@@ -3,8 +3,16 @@ import { useTracker } from '../data/Repository';
 import { Badge, Button, Card } from '../ui/components/Primitives';
 
 export const SettingsPage: React.FC = () => {
-  const { account, loading, saveStatus, adapterMode, updateProfile, setTheme, exportBackup } =
-    useTracker();
+  const {
+    account,
+    loading,
+    saveStatus,
+    pendingMutations,
+    adapterMode,
+    updateProfile,
+    setTheme,
+    exportBackup
+  } = useTracker();
 
   const [name, setName] = useState('');
   const [passingYear, setPassingYear] = useState('2028');
@@ -181,10 +189,17 @@ export const SettingsPage: React.FC = () => {
             </label>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingTop: 4 }}>
-              <Button type="submit" variant="primary" disabled={saveStatus === 'saving'}>
-                Save profile
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={pendingMutations > 0 || saveStatus === 'saving'}
+              >
+                {pendingMutations > 0 ? 'Saving...' : 'Save profile'}
               </Button>
-              {saveStatus === 'saved' && <Badge tone="positive">Saved</Badge>}
+              {pendingMutations === 0 && saveStatus === 'saved' && (
+                <Badge tone="positive">Saved</Badge>
+              )}
+              {saveStatus === 'failed' && <Badge tone="danger">Save failed</Badge>}
             </div>
           </form>
         </Card>

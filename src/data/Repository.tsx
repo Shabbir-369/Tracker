@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AccountState,
   CommitActionType,
@@ -6,23 +6,55 @@ import type {
   SaveStatus,
   ThemeMode
 } from '../domain/models';
-import type { StorageAdapter } from './StorageAdapter';
+import { CorruptedLocalStorageError, type StorageAdapter } from './StorageAdapter';
 import { LocalFallbackAdapter } from './LocalFallbackAdapter';
 import { formatCommitId, formatSnapshotId, resolveDisplayName, SCHEMA_VERSION } from './bootstrap';
 
 const LOCAL_UID = 'local-user';
 
+export interface CorruptedRecoveryInfo {
+  errorType:
+    | 'malformed_json'
+    | 'invalid_schema'
+    | 'missing_commit_ref'
+    | 'inconsistent_history';
+  reason: string;
+  rawString: string;
+}
+
+export interface CommitChangeOptions {
+  mutationId?: string;
+}
+
 interface TrackerContextValue {
   account: AccountState | null;
   loading: boolean;
   loadError: string | null;
+  corruptedRecovery: CorruptedRecoveryInfo | null;
   saveStatus: SaveStatus;
   saveError: string | null;
+  pendingMutations: number;
   adapterMode: 'local' | 'firebase';
   displayName: string;
+  commitChange: (
+    actionType: CommitActionType,
+    summary: string,
+    applyFn: (
+      current: AccountState,
+      nowMs: number,
+      metaContext: { commitId: string; mutationId: string; seq: number }
+    ) => {
+      next: AccountState;
+      changedPaths: Record<string, { before: unknown; after: unknown }>;
+    },
+    options?: CommitChangeOptions
+  ) => Promise<void>;
   updateProfile: (patch: Partial<ProfileSettings>, summary?: string) => Promise<void>;
   setTheme: (theme: ThemeMode) => Promise<void>;
   exportBackup: () => Promise<string>;
+  exportRawCorruptedData: () => string | null;
+  recoverFromBackup: (rawBackupJson: string) => Promise<void>;
+  confirmResetCorrupted: (confirmationPhrase: string) => Promise<void>;
   retryLoad: () => Promise<void>;
 }
 
@@ -51,20 +83,38 @@ export const TrackerProvider: React.FC<TrackerProviderProps> = ({
   const adapter = useMemo(() => providedAdapter ?? new LocalFallbackAdapter(), [providedAdapter]);
 
   const [account, setAccount] = useState<AccountState | null>(null);
+  const latestAccountRef = useRef<AccountState | null>(null);
+  const mutationQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingCountRef = useRef(0);
+
+  const [pendingMutations, setPendingMutations] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [corruptedRecovery, setCorruptedRecovery] = useState<CorruptedRecoveryInfo | null>(null);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const loadAccount = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
+    setCorruptedRecovery(null);
     try {
       const loaded = await adapter.loadOrProvisionAccount(uid);
+      latestAccountRef.current = loaded;
       setAccount(loaded);
       document.documentElement.setAttribute('data-theme', loaded.profile.theme);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Failed to load local account data');
+      latestAccountRef.current = null;
+      setAccount(null);
+      if (err instanceof CorruptedLocalStorageError) {
+        setCorruptedRecovery({
+          errorType: err.errorType,
+          reason: err.message,
+          rawString: err.rawString
+        });
+      } else {
+        setLoadError(err instanceof Error ? err.message : 'Failed to load local account data');
+      }
     } finally {
       setLoading(false);
     }
@@ -80,81 +130,118 @@ export const TrackerProvider: React.FC<TrackerProviderProps> = ({
     }
   }, [account?.profile.theme]);
 
-  const commitChange = useCallback(
-    async (
-      actionType: CommitActionType,
-      summary: string,
-      applyFn: (current: AccountState, nowMs: number) => {
-        next: AccountState;
-        changedPaths: Record<string, { before: unknown; after: unknown }>;
-      }
-    ) => {
-      if (!account) return;
+  const commitChange: TrackerContextValue['commitChange'] = useCallback(
+    (actionType, summary, applyFn, options) => {
+      pendingCountRef.current += 1;
+      setPendingMutations(pendingCountRef.current);
       setSaveStatus('saving');
       setSaveError(null);
-      try {
-        const nowMs = Date.now();
-        const suffix = shortId();
-        const nextSeq = account.meta.commitCount + 1;
-        const commitId = formatCommitId(nextSeq, suffix);
-        const mutationId = `mut-${String(nextSeq).padStart(6, '0')}-${suffix}`;
-        const { next, changedPaths } = applyFn(account, nowMs);
 
-        const nextState: AccountState = {
-          ...next,
-          meta: {
-            ...next.meta,
-            commitCount: nextSeq,
-            lastCommitId: commitId,
-            lastMutationId: mutationId
+      let taskError: unknown = null;
+
+      const queuedTask = mutationQueueRef.current
+        .catch(() => {
+          // Previous queued failure does not block later retries against latest confirmed state
+        })
+        .then(async () => {
+          const current = latestAccountRef.current;
+          if (!current) {
+            throw new Error('Account state is not loaded');
           }
-        };
 
-        const commit = {
-          id: commitId,
-          seq: nextSeq,
-          timestampMs: nowMs,
-          deviceId: 'local-web',
-          actionType,
-          summary,
-          mutationId,
-          baseCommitId: account.meta.lastCommitId,
-          changedPaths
-        };
+          const nowMs = Date.now();
+          const suffix = shortId();
+          const nextSeq = current.meta.commitCount + 1;
+          const commitId = formatCommitId(nextSeq, suffix);
+          const mutationId =
+            options?.mutationId ?? `mut-${String(nextSeq).padStart(6, '0')}-${suffix}`;
 
-        const shouldCreateSnapshot = nextSeq % 25 === 0;
-        const snapshot = shouldCreateSnapshot
-          ? {
-              id: formatSnapshotId(nextSeq, suffix),
-              createdAtMs: nowMs,
-              commitId,
-              schemaVersion: SCHEMA_VERSION,
-              payload: {
-                profile: nextState.profile,
-                planOverrides: nextState.planOverrides,
-                daily: nextState.daily,
-                logsByMonth: nextState.logsByMonth,
-                dsaProblems: nextState.dsaProblems,
-                applications: nextState.applications,
-                timer: nextState.timer
-              }
+          // Idempotent short-circuit if same mutationId is already committed in memory
+          const alreadyExists = Object.values(current.commits).some(
+            (c) => c.mutationId === mutationId
+          );
+          if (alreadyExists || current.meta.lastMutationId === mutationId) {
+            return;
+          }
+
+          const { next, changedPaths } = applyFn(current, nowMs, {
+            commitId,
+            mutationId,
+            seq: nextSeq
+          });
+
+          const nextState: AccountState = {
+            ...next,
+            meta: {
+              ...next.meta,
+              commitCount: nextSeq,
+              lastCommitId: commitId,
+              lastMutationId: mutationId
             }
-          : undefined;
+          };
 
-        const saved = await adapter.commitMutation(uid, {
-          nextState,
-          commit,
-          snapshot
+          const commit = {
+            id: commitId,
+            seq: nextSeq,
+            timestampMs: nowMs,
+            deviceId: 'local-web',
+            actionType,
+            summary,
+            mutationId,
+            baseCommitId: current.meta.lastCommitId,
+            changedPaths
+          };
+
+          const shouldCreateSnapshot = nextSeq % 25 === 0;
+          const snapshot = shouldCreateSnapshot
+            ? {
+                id: formatSnapshotId(nextSeq, suffix),
+                createdAtMs: nowMs,
+                commitId,
+                schemaVersion: SCHEMA_VERSION,
+                payload: {
+                  profile: nextState.profile,
+                  planOverrides: nextState.planOverrides,
+                  daily: nextState.daily,
+                  logsByMonth: nextState.logsByMonth,
+                  dsaProblems: nextState.dsaProblems,
+                  applications: nextState.applications,
+                  timer: nextState.timer
+                }
+              }
+            : undefined;
+
+          const saved = await adapter.commitMutation(uid, {
+            nextState,
+            commit,
+            snapshot
+          });
+          latestAccountRef.current = saved;
+          setAccount(saved);
+        })
+        .catch((err) => {
+          taskError = err;
+          setSaveError(err instanceof Error ? err.message : 'Failed to save change');
+        })
+        .finally(() => {
+          pendingCountRef.current = Math.max(0, pendingCountRef.current - 1);
+          setPendingMutations(pendingCountRef.current);
+          if (taskError) {
+            setSaveStatus('failed');
+          } else if (pendingCountRef.current === 0) {
+            setSaveStatus('saved');
+          }
         });
-        setAccount(saved);
-        setSaveStatus('saved');
-      } catch (err) {
-        setSaveStatus('failed');
-        setSaveError(err instanceof Error ? err.message : 'Failed to save change');
-        throw err;
-      }
+
+      mutationQueueRef.current = queuedTask;
+
+      return queuedTask.then(() => {
+        if (taskError) {
+          throw taskError;
+        }
+      });
     },
-    [account, adapter, uid]
+    [adapter, uid]
   );
 
   const updateProfile = useCallback(
@@ -191,6 +278,34 @@ export const TrackerProvider: React.FC<TrackerProviderProps> = ({
     return adapter.exportAccountJson(uid);
   }, [adapter, uid]);
 
+  const exportRawCorruptedData = useCallback(() => {
+    return adapter.exportRawData(uid);
+  }, [adapter, uid]);
+
+  const recoverFromBackup = useCallback(
+    async (rawBackupJson: string) => {
+      const recovered = await adapter.recoverFromBackupJson(uid, rawBackupJson);
+      latestAccountRef.current = recovered;
+      setAccount(recovered);
+      setCorruptedRecovery(null);
+      setSaveStatus('saved');
+      document.documentElement.setAttribute('data-theme', recovered.profile.theme);
+    },
+    [adapter, uid]
+  );
+
+  const confirmResetCorrupted = useCallback(
+    async (confirmationPhrase: string) => {
+      const fresh = await adapter.confirmResetAccount(uid, confirmationPhrase);
+      latestAccountRef.current = fresh;
+      setAccount(fresh);
+      setCorruptedRecovery(null);
+      setSaveStatus('saved');
+      document.documentElement.setAttribute('data-theme', fresh.profile.theme);
+    },
+    [adapter, uid]
+  );
+
   const displayName = useMemo(
     () => resolveDisplayName(account?.profile.name, authDisplayName),
     [account?.profile.name, authDisplayName]
@@ -200,13 +315,19 @@ export const TrackerProvider: React.FC<TrackerProviderProps> = ({
     account,
     loading,
     loadError,
+    corruptedRecovery,
     saveStatus,
     saveError,
+    pendingMutations,
     adapterMode: adapter.mode,
     displayName,
+    commitChange,
     updateProfile,
     setTheme,
     exportBackup,
+    exportRawCorruptedData,
+    recoverFromBackup,
+    confirmResetCorrupted,
     retryLoad: loadAccount
   };
 

@@ -37,28 +37,30 @@ const ROUTE_TITLES: Record<string, string> = {
 export const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { account, saveStatus, adapterMode, setTheme } = useTracker();
+  const { account, saveStatus, pendingMutations, adapterMode, setTheme } = useTracker();
   const [moreOpen, setMoreOpen] = useState(false);
 
   const currentTheme = account?.profile.theme ?? 'light';
   const currentTitle = ROUTE_TITLES[location.pathname] ?? 'Tracker';
   const isMoreActive = location.pathname === '/plan' || location.pathname === '/settings';
 
+  const effectiveSaveStatus = pendingMutations > 0 ? 'saving' : saveStatus;
+
   const statusTone =
-    saveStatus === 'failed'
+    effectiveSaveStatus === 'failed'
       ? 'danger'
-      : saveStatus === 'saving'
+      : effectiveSaveStatus === 'saving'
         ? 'warning'
-        : saveStatus === 'saved'
+        : effectiveSaveStatus === 'saved'
           ? 'positive'
           : 'neutral';
 
   const statusLabel =
-    saveStatus === 'saving'
+    effectiveSaveStatus === 'saving'
       ? 'Saving...'
-      : saveStatus === 'saved'
+      : effectiveSaveStatus === 'saved'
         ? 'Saved'
-        : saveStatus === 'failed'
+        : effectiveSaveStatus === 'failed'
           ? 'Save failed'
           : adapterMode === 'local'
             ? 'Local mode'

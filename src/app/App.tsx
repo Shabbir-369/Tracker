@@ -2,7 +2,8 @@ import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ErrorBoundary } from './ErrorBoundary';
 import { Shell } from './Shell';
-import { TrackerProvider } from '../data/Repository';
+import { useTracker, TrackerProvider } from '../data/Repository';
+import { RecoveryScreen } from './RecoveryScreen';
 import { TodayPage } from '../pages/TodayPage';
 import { DsaPage } from '../pages/DsaPage';
 import { ApplicationsPage } from '../pages/ApplicationsPage';
@@ -23,14 +24,40 @@ export const AppRoutes: React.FC = () => (
   </Routes>
 );
 
+export const AppShellGate: React.FC = () => {
+  const { corruptedRecovery, loadError, retryLoad } = useTracker();
+
+  if (corruptedRecovery) {
+    return <RecoveryScreen />;
+  }
+
+  if (loadError) {
+    return (
+      <main className="page-content" style={{ maxWidth: 520, paddingTop: 40 }}>
+        <section className="card">
+          <h1 className="page-title">Unable to load data</h1>
+          <p className="muted-text">{loadError}</p>
+          <button type="button" className="btn btn-primary" onClick={() => void retryLoad()}>
+            Retry
+          </button>
+        </section>
+      </main>
+    );
+  }
+
+  return (
+    <Shell>
+      <AppRoutes />
+    </Shell>
+  );
+};
+
 export const App: React.FC = () => {
   return (
     <ErrorBoundary>
       <TrackerProvider>
         <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-          <Shell>
-            <AppRoutes />
-          </Shell>
+          <AppShellGate />
         </BrowserRouter>
       </TrackerProvider>
     </ErrorBoundary>
