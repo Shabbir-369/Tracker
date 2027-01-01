@@ -79,10 +79,11 @@ export interface BottomSheetProps {
   open: boolean;
   onClose: () => void;
   title: string;
+  wide?: boolean;
   children: React.ReactNode;
 }
 
-export const BottomSheet: React.FC<BottomSheetProps> = ({ open, onClose, title, children }) => {
+export const BottomSheet: React.FC<BottomSheetProps> = ({ open, onClose, title, wide = false, children }) => {
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -104,7 +105,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({ open, onClose, title, 
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="sheet-panel">
+      <div className="sheet-panel" style={wide ? { maxWidth: 740 } : undefined}>
         <div
           style={{
             display: 'flex',

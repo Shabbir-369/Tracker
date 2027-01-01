@@ -4,6 +4,7 @@ import { ErrorBoundary } from './ErrorBoundary';
 import { Shell } from './Shell';
 import { useTracker, TrackerProvider } from '../data/Repository';
 import { RecoveryScreen } from './RecoveryScreen';
+import { ToastProvider } from '../ui/components/Toast';
 import { TodayPage } from '../pages/TodayPage';
 import { DsaPage } from '../pages/DsaPage';
 import { ApplicationsPage } from '../pages/ApplicationsPage';
@@ -56,9 +57,11 @@ export const App: React.FC = () => {
   return (
     <ErrorBoundary>
       <TrackerProvider>
-        <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-          <AppShellGate />
-        </BrowserRouter>
+        <ToastProvider>
+          <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+            <AppShellGate />
+          </BrowserRouter>
+        </ToastProvider>
       </TrackerProvider>
     </ErrorBoundary>
   );

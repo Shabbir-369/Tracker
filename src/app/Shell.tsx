@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
@@ -8,11 +8,23 @@ import {
   LineChart,
   MoreHorizontal,
   Moon,
+  Pause,
+  Play,
+  Plus,
+  Search,
   Settings,
-  Sun
+  Square,
+  Sun,
+  Timer,
+  Trash2
 } from 'lucide-react';
 import { useTracker } from '../data/Repository';
+import { computeTimerElapsedMs } from '../domain/timer/timerMachine';
+import { formatClockMs } from '../domain/categoryMeta';
 import { Badge, BottomSheet, Button } from '../ui/components/Primitives';
+import { QuickLogSheet } from '../ui/components/QuickLogSheet';
+import { FocusTimerModal } from '../ui/components/FocusTimerModal';
+import { GlobalSearchModal } from '../ui/components/GlobalSearchModal';
 
 const ALL_DESTINATIONS = [
   { to: '/today', label: 'Today', icon: CalendarCheck2 },
@@ -37,8 +49,60 @@ const ROUTE_TITLES: Record<string, string> = {
 export const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { account, saveStatus, pendingMutations, adapterMode, setTheme } = useTracker();
+  const {
+    account,
+    saveStatus,
+    pendingMutations,
+    adapterMode,
+    isOnline,
+    setTheme,
+    openQuickLog,
+    setSearchOpen,
+    setFocusTimerOpen,
+    startTimer,
+    pauseTimer,
+    resumeTimer,
+    discardTimer,
+    claimStopTimer
+  } = useTracker();
+
   const [moreOpen, setMoreOpen] = useState(false);
+  const [tickNowMs, setTickNowMs] = useState(Date.now());
+
+  const timer = account?.timer;
+  const isTimerActive = Boolean(timer && timer.state !== 'idle');
+
+  useEffect(() => {
+    if (!timer || timer.state !== 'running') return;
+    setTickNowMs(Date.now());
+    const id = window.setInterval(() => setTickNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [timer?.state, timer?.activeTimerId]);
+
+  // Global keyboard shortcuts: Ctrl+K / Cmd+K -> QuickLog; '/' -> Global search
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        Boolean(target?.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        openQuickLog({});
+        return;
+      }
+
+      if (!isEditable && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === '/') {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [openQuickLog, setSearchOpen]);
 
   const currentTheme = account?.profile.theme ?? 'light';
   const currentTitle = ROUTE_TITLES[location.pathname] ?? 'Tracker';
@@ -49,7 +113,7 @@ export const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => 
   const statusTone =
     effectiveSaveStatus === 'failed'
       ? 'danger'
-      : effectiveSaveStatus === 'saving'
+      : effectiveSaveStatus === 'saving' || effectiveSaveStatus === 'queued_offline' || !isOnline
         ? 'warning'
         : effectiveSaveStatus === 'saved'
           ? 'positive'
@@ -58,13 +122,49 @@ export const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => 
   const statusLabel =
     effectiveSaveStatus === 'saving'
       ? 'Saving...'
-      : effectiveSaveStatus === 'saved'
-        ? 'Saved'
-        : effectiveSaveStatus === 'failed'
-          ? 'Save failed'
-          : adapterMode === 'local'
-            ? 'Local mode'
-            : 'Ready';
+      : effectiveSaveStatus === 'queued_offline' || !isOnline
+        ? 'Offline'
+        : effectiveSaveStatus === 'saved'
+          ? 'Saved'
+          : effectiveSaveStatus === 'failed'
+            ? 'Save failed'
+            : adapterMode === 'local'
+              ? 'Local mode'
+              : 'Ready';
+
+  const elapsedMs = timer ? computeTimerElapsedMs(timer, tickNowMs) : 0;
+
+  const handleHeaderStop = async () => {
+    if (!timer || timer.state === 'idle') return;
+    if (timer.state === 'stopping' && timer.stopRequestId) {
+      openQuickLog({
+        kind: timer.category ?? 'dsa_new',
+        durationMin: Math.max(1, Math.round((timer.frozenElapsedMs ?? elapsedMs) / 60_000)),
+        units: 1,
+        problemId: timer.activeProblemId ?? undefined,
+        taskId: timer.activeTaskId ?? undefined,
+        notes: timer.notes ?? undefined,
+        label: timer.label || 'Timer session',
+        stopRequestId: timer.stopRequestId,
+        isFromTimerStop: true,
+        frozenElapsedMs: timer.frozenElapsedMs ?? elapsedMs
+      });
+      return;
+    }
+    const stopRequestId = await claimStopTimer();
+    openQuickLog({
+      kind: timer.category ?? 'dsa_new',
+      durationMin: Math.max(1, Math.round(elapsedMs / 60_000)),
+      units: 1,
+      problemId: timer.activeProblemId ?? undefined,
+      taskId: timer.activeTaskId ?? undefined,
+      notes: timer.notes ?? undefined,
+      label: timer.label || 'Timer session',
+      stopRequestId,
+      isFromTimerStop: true,
+      frozenElapsedMs: elapsedMs
+    });
+  };
 
   return (
     <div className="app-shell">
@@ -95,7 +195,8 @@ export const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => 
 
         <div style={{ marginTop: 'auto', paddingTop: 12, borderTop: '1px solid var(--border)' }}>
           <div className="muted-text" style={{ fontSize: 12, padding: '0 4px 8px' }}>
-            Batch {account?.profile.passingYear ?? 2028} · Local storage
+            Batch {account?.profile.passingYear ?? 2028} ·{' '}
+            {adapterMode === 'local' ? 'Local storage' : 'Firebase'}
           </div>
           <Button
             variant="secondary"
@@ -115,6 +216,41 @@ export const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => 
             <span>{currentTitle}</span>
           </div>
           <div className="top-bar-actions">
+            {!isTimerActive && (
+              <Button
+                variant="ghost"
+                iconOnly
+                title="Start focus timer"
+                aria-label="Start timer"
+                onClick={() =>
+                  void startTimer({
+                    category: 'dsa_new',
+                    label: 'Focus Session',
+                    targetMinutes: 30
+                  })
+                }
+              >
+                <Timer size={16} />
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              iconOnly
+              title="Search (/)"
+              aria-label="Open global search"
+              onClick={() => setSearchOpen(true)}
+            >
+              <Search size={16} />
+            </Button>
+            <Button
+              variant="secondary"
+              style={{ minHeight: 32, padding: '0 10px', fontSize: 12 }}
+              aria-label="Open quick log"
+              onClick={() => openQuickLog({})}
+            >
+              <Plus size={14} />
+              <span>Log</span>
+            </Button>
             <Badge tone={statusTone}>{statusLabel}</Badge>
             <Button
               variant="ghost"
@@ -126,6 +262,74 @@ export const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => 
             </Button>
           </div>
         </header>
+
+        {/* Persistent Active Timer Bar (visible on every screen while running/paused/stopping) */}
+        {isTimerActive && timer && (
+          <div className="timer-strip" role="region" aria-label="Active study timer">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: '1 1 160px' }}>
+              <button
+                type="button"
+                className="timer-focus-link"
+                onClick={() => setFocusTimerOpen(true)}
+              >
+                <span className="mono" style={{ fontWeight: 700 }}>
+                  {formatClockMs(elapsedMs)}
+                </span>
+                <span className="timer-label-truncate">{timer.label || 'Active session'}</span>
+              </button>
+              {timer.syncState === 'provisional_offline' && (
+                <Badge tone="warning">Provisional (Offline)</Badge>
+              )}
+              {timer.state === 'stopping' && (
+                <Badge tone="warning">Finish save</Badge>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+              {timer.state === 'running' && (
+                <Button
+                  variant="ghost"
+                  iconOnly
+                  style={{ minHeight: 30, minWidth: 30 }}
+                  aria-label="Pause timer"
+                  onClick={() => void pauseTimer()}
+                >
+                  <Pause size={14} />
+                </Button>
+              )}
+              {timer.state === 'paused' && (
+                <Button
+                  variant="ghost"
+                  iconOnly
+                  style={{ minHeight: 30, minWidth: 30 }}
+                  aria-label="Resume timer"
+                  onClick={() => void resumeTimer()}
+                >
+                  <Play size={14} />
+                </Button>
+              )}
+              <Button
+                variant="primary"
+                style={{ minHeight: 30, padding: '0 10px', fontSize: 12 }}
+                aria-label="Stop and log timer"
+                onClick={() => void handleHeaderStop()}
+              >
+                <Square size={12} />
+                <span>Stop</span>
+              </Button>
+              {timer.state !== 'stopping' && (
+                <Button
+                  variant="ghost"
+                  iconOnly
+                  style={{ minHeight: 30, minWidth: 30 }}
+                  aria-label="Discard timer"
+                  onClick={() => void discardTimer()}
+                >
+                  <Trash2 size={14} />
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
 
         <main className="page-content">{children}</main>
       </div>
@@ -201,6 +405,11 @@ export const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => 
           <span>Batch {account?.profile.passingYear ?? 2028}</span>
         </div>
       </BottomSheet>
+
+      {/* Global Overlays */}
+      <QuickLogSheet />
+      <FocusTimerModal />
+      <GlobalSearchModal />
     </div>
   );
 };
