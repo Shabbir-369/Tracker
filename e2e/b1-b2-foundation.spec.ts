@@ -46,13 +46,15 @@ test.describe('Phase B1/B2 Real Browser Foundation & Canonical Plan E2E', () => 
 
       await checkOverflow('today');
 
-      // Visit DSA and search canonical problem 493
+      // Visit DSA, verify all 500 items reachable without search, and search canonical 493
       if (vp.mobile) {
         await page.getByRole('navigation', { name: 'Mobile navigation' }).getByText('DSA').click();
       } else {
         await page.getByRole('navigation', { name: 'Primary navigation' }).getByText('DSA').click();
       }
       await expect(page.getByRole('heading', { name: 'DSA Roadmap Catalog' })).toBeVisible();
+      await page.getByRole('button', { name: 'Show all 500' }).click();
+      await expect(page.getByText('Showing 500 of 500 scheduled items in canonical order.')).toBeVisible();
       await page.getByPlaceholder('Search by LC #, title, topic, or date...').fill('493');
       await expect(page.getByText('LC 493')).toBeVisible();
       await checkOverflow('dsa');
@@ -95,8 +97,11 @@ test.describe('Phase B1/B2 Real Browser Foundation & Canonical Plan E2E', () => 
         await page.getByRole('navigation', { name: 'Primary navigation' }).getByText('Plan').click();
       }
       await expect(page.getByRole('heading', { name: 'Plan, 2027' })).toBeVisible();
+      await expect(page.getByText('Also part of the plan')).toBeVisible();
+      await page.getByRole('tab', { name: 'Prep, Outreach & Skills' }).click();
+      await expect(page.getByText('10 STAR stories:', { exact: false })).toBeVisible();
       await page.getByRole('tab', { name: 'Weekly & Monthly' }).click();
-      await expect(page.getByText('Week by Week (Jan–Apr, Wk 1–17)')).toBeVisible();
+      await expect(page.getByText('Week by week: January to April (Wk 1–17)')).toBeVisible();
       await page.getByRole('tab', { name: 'Source Discrepancies' }).click();
       await expect(page.getByText('DSA Total (495 vs 450 + 50)')).toBeVisible();
       if (vp.name === 'desktop-1440') {

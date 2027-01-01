@@ -17,7 +17,7 @@ const PLAN_TABS: { id: PlanTab; label: string }[] = [
   { id: 'dsa', label: 'DSA (450 + 50)' },
   { id: 'core_design', label: 'Core CS & Design' },
   { id: 'recording_apt', label: 'Recording & Aptitude' },
-  { id: 'outreach', label: 'Outreach & Portals' },
+  { id: 'outreach', label: 'Prep, Outreach & Skills' },
   { id: 'notes', label: 'Source Discrepancies' }
 ];
 
@@ -58,7 +58,7 @@ export const PlanPage: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <Card>
             <h2 className="section-title" style={{ marginBottom: 12 }}>
-              College Calendar 2027
+              College calendar 2027
             </h2>
             <div className="table-wrap">
               <table className="data-table">
@@ -66,7 +66,7 @@ export const PlanPage: React.FC = () => {
                   <tr>
                     <th>When</th>
                     <th>Event</th>
-                    <th>Source Mode</th>
+                    <th>Mode</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -125,7 +125,7 @@ export const PlanPage: React.FC = () => {
 
           <Card>
             <h2 className="section-title" style={{ marginBottom: 12 }}>
-              Weekly Routine & Operating Rules
+              Weekly routine
             </h2>
             <div className="table-wrap">
               <table className="data-table">
@@ -155,9 +155,37 @@ export const PlanPage: React.FC = () => {
             </p>
           </Card>
 
+          <div className="grid-2">
+            <Card>
+              <h2 className="section-title" style={{ marginBottom: 8 }}>
+                {CANONICAL_PLAN.interviewPrep.yourDayInOrderHeading}
+              </h2>
+              <ol style={{ margin: 0, paddingLeft: 18 }}>
+                {CANONICAL_PLAN.interviewPrep.yourDayInOrderSteps.map((step, idx) => (
+                  <li key={idx} style={{ marginBottom: 6 }}>
+                    {step}
+                  </li>
+                ))}
+              </ol>
+            </Card>
+
+            <Card>
+              <h2 className="section-title" style={{ marginBottom: 8 }}>
+                {CANONICAL_PLAN.interviewPrep.alsoPartOfPlanHeading}
+              </h2>
+              <ul style={{ margin: 0, paddingLeft: 18 }}>
+                {CANONICAL_PLAN.interviewPrep.alsoPartOfPlanBullets.map((rule, idx) => (
+                  <li key={idx} style={{ marginBottom: 6 }}>
+                    {rule}
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          </div>
+
           <Card>
             <h2 className="section-title" style={{ marginBottom: 12 }}>
-              Resources and Measures
+              Resources and how to measure them
             </h2>
             <div className="table-wrap">
               <table className="data-table">
@@ -191,7 +219,7 @@ export const PlanPage: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <Card>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-              <h2 className="section-title">Week by Week (Jan–Apr, Wk 1–17)</h2>
+              <h2 className="section-title">Week by week: January to April (Wk 1–17)</h2>
               <Badge tone="neutral">Independent Source Table</Badge>
             </div>
             <p className="muted-text" style={{ marginTop: 0 }}>
@@ -203,13 +231,13 @@ export const PlanPage: React.FC = () => {
                   <tr>
                     <th>Wk</th>
                     <th>Starts</th>
-                    <th>DSA Topic</th>
-                    <th>DSA Total</th>
-                    <th>Dev Lectures</th>
+                    <th>DSA topic</th>
+                    <th>Solved</th>
+                    <th>Development (playlist lectures)</th>
                     <th>Core CS</th>
                     <th>Apply</th>
-                    <th>SQL Total</th>
-                    <th>Aptitude (Qs)</th>
+                    <th>SQL total</th>
+                    <th>Aptitude topic (Questions)</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -231,11 +259,19 @@ export const PlanPage: React.FC = () => {
                 </tbody>
               </table>
             </div>
+            <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+              <h3 className="section-title" style={{ fontSize: 14, marginBottom: 4 }}>
+                Syllabus by week: SQL and aptitude
+              </h3>
+              <p className="muted-text" style={{ margin: 0 }}>
+                {CANONICAL_PLAN.sqlAndAptitudeNote}
+              </p>
+            </div>
           </Card>
 
           <Card>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-              <h2 className="section-title">Monthly Targets (Running Totals, Jan–Aug)</h2>
+              <h2 className="section-title">Monthly targets (running totals)</h2>
               <Badge tone="neutral">Independent Source Table</Badge>
             </div>
             <div className="table-wrap">
@@ -245,7 +281,7 @@ export const PlanPage: React.FC = () => {
                     <th>End of</th>
                     <th>DSA</th>
                     <th>SQL 50</th>
-                    <th>Aptitude</th>
+                    <th>Aptitude questions</th>
                     <th>Mocks</th>
                     <th>Applications</th>
                     <th>Milestone</th>
@@ -257,7 +293,7 @@ export const PlanPage: React.FC = () => {
                       <td>{m.endOfMonth}</td>
                       <td className="tabular">{m.dsaTargetText}</td>
                       <td className="tabular">{m.sqlTotal}</td>
-                      <td className="tabular">{m.aptitudeCumulative}</td>
+                      <td className="tabular">{m.aptitudeCumulative.toLocaleString('en-US')}</td>
                       <td className="tabular">{m.mocksCumulative}</td>
                       <td>{m.applicationsTargetText}</td>
                       <td>{m.milestone}</td>
@@ -279,9 +315,23 @@ export const PlanPage: React.FC = () => {
         <Card>
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10, marginBottom: 12 }}>
             <div>
-              <h2 className="section-title">Canonical DSA Roadmap ({CANONICAL_PLAN.dsa.newProblems.length} New + {CANONICAL_PLAN.dsa.augResolves.length} Aug Re-solves)</h2>
+              <h2 className="section-title">
+                {dsaFilter === 'jan'
+                  ? 'January: day-by-day DSA list'
+                  : dsaFilter === 'feb'
+                    ? 'February: day-by-day DSA list (76 problems)'
+                    : dsaFilter === 'mar_apr'
+                      ? 'March and April: DSA by week'
+                      : 'May to August: DSA by month'}
+              </h2>
               <p className="muted-text" style={{ margin: '4px 0 0' }}>
-                {CANONICAL_PLAN.dsa.janHardRule}
+                {dsaFilter === 'jan'
+                  ? CANONICAL_PLAN.dsa.janNote
+                  : dsaFilter === 'feb'
+                    ? CANONICAL_PLAN.dsa.febNote
+                    : dsaFilter === 'mar_apr'
+                      ? CANONICAL_PLAN.dsa.marAprNote
+                      : CANONICAL_PLAN.dsa.mayAugInternshipNote}
               </p>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -307,38 +357,43 @@ export const PlanPage: React.FC = () => {
           </div>
 
           {dsaFilter === 'jan' && (
-            <div className="table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>Watch</th>
-                    <th>Solve on LeetCode</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {CANONICAL_PLAN.dsa.janDailySchedule.map((row) => (
-                    <tr key={row.isoDate}>
-                      <td className="tabular">{row.dateLabel}</td>
-                      <td>{row.watch}</td>
-                      <td className="tabular">
-                        {row.problemIds.map((pid, idx) => {
-                          const p = CANONICAL_PLAN.dsa.newProblems.find((x) => x.id === pid);
-                          return (
-                            <React.Fragment key={pid}>
-                              {idx > 0 && ', '}
-                              <a href={p?.url} target="_blank" rel="noreferrer">
-                                {p?.leetcodeNumber}
-                              </a>
-                            </React.Fragment>
-                          );
-                        })}
-                      </td>
+            <>
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Watch</th>
+                      <th>Solve on LeetCode</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {CANONICAL_PLAN.dsa.janDailySchedule.map((row) => (
+                      <tr key={row.isoDate}>
+                        <td className="tabular">{row.dateLabel}</td>
+                        <td>{row.watch}</td>
+                        <td className="tabular">
+                          {row.problemIds.map((pid, idx) => {
+                            const p = CANONICAL_PLAN.dsa.newProblems.find((x) => x.id === pid);
+                            return (
+                              <React.Fragment key={pid}>
+                                {idx > 0 && ', '}
+                                <a href={p?.url} target="_blank" rel="noreferrer">
+                                  {p?.leetcodeNumber}
+                                </a>
+                              </React.Fragment>
+                            );
+                          })}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="muted-text" style={{ marginTop: 10, marginBottom: 0 }}>
+                {CANONICAL_PLAN.dsa.janHardRule}
+              </p>
+            </>
           )}
 
           {dsaFilter === 'feb' && (
@@ -458,7 +513,7 @@ export const PlanPage: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <Card>
             <h2 className="section-title" style={{ marginBottom: 6 }}>
-              Core CS: Exact Topics by Week
+              Core CS: exact topics by week
             </h2>
             <p className="muted-text" style={{ marginTop: 0 }}>
               {CANONICAL_PLAN.coreCsNote}
@@ -487,7 +542,7 @@ export const PlanPage: React.FC = () => {
 
           <Card>
             <h2 className="section-title" style={{ marginBottom: 6 }}>
-              System Design: Exact List ({CANONICAL_PLAN.systemDesign.length} periods)
+              System design: exact list ({CANONICAL_PLAN.systemDesign.length} periods)
             </h2>
             <p className="muted-text" style={{ marginTop: 0 }}>
               {CANONICAL_PLAN.systemDesignNote}
@@ -497,8 +552,8 @@ export const PlanPage: React.FC = () => {
                 <thead>
                   <tr>
                     <th>When</th>
-                    <th>LLD (code it)</th>
-                    <th>HLD (draw and explain)</th>
+                    <th>LLD: code it</th>
+                    <th>HLD: draw and explain</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -538,7 +593,7 @@ export const PlanPage: React.FC = () => {
 
           <Card>
             <h2 className="section-title" style={{ marginBottom: 6 }}>
-              Core CS & Tool Revision Links
+              Core CS and tool links
             </h2>
             <p className="muted-text" style={{ marginTop: 0 }}>
               {CANONICAL_PLAN.coreCsToolLinks.intro}
@@ -546,15 +601,14 @@ export const PlanPage: React.FC = () => {
             <ul style={{ margin: 0, paddingLeft: 18 }}>
               {CANONICAL_PLAN.coreCsToolLinks.groups.map((grp) => (
                 <li key={grp.blockId} style={{ marginBottom: 8 }}>
-                  <strong>{grp.category}:</strong>{' '}
-                  {grp.links.map((lnk, i) => (
-                    <React.Fragment key={i}>
-                      {i > 0 && ' · '}
-                      <a href={lnk.url} target="_blank" rel="noreferrer">
+                  <div>{grp.text}</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 2 }}>
+                    {grp.links.map((lnk, i) => (
+                      <a key={i} href={lnk.url} target="_blank" rel="noreferrer">
                         {lnk.anchorText}
                       </a>
-                    </React.Fragment>
-                  ))}
+                    ))}
+                  </div>
                 </li>
               ))}
             </ul>
@@ -566,7 +620,7 @@ export const PlanPage: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <Card>
             <h2 className="section-title" style={{ marginBottom: 6 }}>
-              Daily Recording Topics (122 Prompts + Post-April Rotation)
+              Daily recording topics
             </h2>
             <p className="muted-text" style={{ marginTop: 0 }}>
               {CANONICAL_PLAN.recording.protocol}
@@ -576,7 +630,7 @@ export const PlanPage: React.FC = () => {
                 <thead>
                   <tr>
                     <th>Week of</th>
-                    <th>Topics (One a day)</th>
+                    <th>Topics, one a day</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -596,7 +650,7 @@ export const PlanPage: React.FC = () => {
 
           <Card>
             <h2 className="section-title" style={{ marginBottom: 6 }}>
-              Aptitude Links (16 Topics)
+              Aptitude links
             </h2>
             <p className="muted-text" style={{ marginTop: 0 }}>
               {CANONICAL_PLAN.sqlAndAptitudeNote}
@@ -636,9 +690,25 @@ export const PlanPage: React.FC = () => {
       {tab === 'outreach' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <Card>
-            <h2 className="section-title" style={{ marginBottom: 10 }}>
-              Where to Apply & Interview Skills
+            <h2 className="section-title" style={{ marginBottom: 8 }}>
+              {CANONICAL_PLAN.interviewPrep.heading}
             </h2>
+            <ul style={{ margin: 0, paddingLeft: 18 }}>
+              {CANONICAL_PLAN.interviewPrep.bullets.map((b, i) => (
+                <li key={i} style={{ marginBottom: 6 }}>
+                  {b}
+                </li>
+              ))}
+            </ul>
+          </Card>
+
+          <Card>
+            <h2 className="section-title" style={{ marginBottom: 4 }}>
+              Applications and outreach
+            </h2>
+            <h3 className="section-title" style={{ fontSize: 14, marginBottom: 10 }}>
+              Where to apply
+            </h3>
             <div className="table-wrap">
               <table className="data-table">
                 <thead>
@@ -675,7 +745,7 @@ export const PlanPage: React.FC = () => {
           <div className="grid-2">
             <Card>
               <h2 className="section-title" style={{ marginBottom: 8 }}>
-                How to Apply (Weekly Split & Templates)
+                How to apply, step by step
               </h2>
               <ol style={{ margin: '0 0 12px', paddingLeft: 18 }}>
                 {CANONICAL_PLAN.applicationsAndOutreach.howToApplySteps.map((s, idx) => (
@@ -697,7 +767,7 @@ export const PlanPage: React.FC = () => {
 
             <Card>
               <h2 className="section-title" style={{ marginBottom: 8 }}>
-                Interview Skills to Add
+                Interview skills to add
               </h2>
               <p className="muted-text" style={{ marginTop: 0 }}>
                 {CANONICAL_PLAN.interviewPrep.skillsIntro}

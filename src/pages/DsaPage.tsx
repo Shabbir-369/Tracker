@@ -1,11 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { CANONICAL_PLAN } from '../plan';
 import type { DsaPhase } from '../plan';
-import { Badge, Card } from '../ui/components/Primitives';
+import { Badge, Button, Card } from '../ui/components/Primitives';
+
+const PAGE_STEP = 100;
 
 export const DsaPage: React.FC = () => {
   const [query, setQuery] = useState('');
   const [phase, setPhase] = useState<'all' | DsaPhase>('all');
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_STEP);
 
   const allItems = useMemo(() => {
     const combined = [
@@ -24,6 +27,13 @@ export const DsaPage: React.FC = () => {
       );
     });
   }, [phase, query]);
+
+  useEffect(() => {
+    setVisibleLimit(PAGE_STEP);
+  }, [query, phase]);
+
+  const displayedItems = allItems.slice(0, visibleLimit);
+  const remainingCount = Math.max(0, allItems.length - displayedItems.length);
 
   return (
     <>
@@ -70,8 +80,7 @@ export const DsaPage: React.FC = () => {
         </div>
 
         <div className="muted-text" style={{ marginBottom: 10 }}>
-          Showing {allItems.length} canonical items · Status logging, Quick Log & Timer attach in
-          Phase B3/B4.
+          Showing {displayedItems.length} of {allItems.length} scheduled items in canonical order.
         </div>
 
         <div className="table-wrap">
@@ -87,7 +96,7 @@ export const DsaPage: React.FC = () => {
               </tr>
             </thead>
             <tbody>
-              {allItems.slice(0, 100).map((item) => (
+              {displayedItems.map((item) => (
                 <tr key={`${item.phase}-${item.orderIndex}-${item.id}`}>
                   <td className="tabular">{item.orderIndex}</td>
                   <td className="mono">
@@ -115,11 +124,27 @@ export const DsaPage: React.FC = () => {
             </tbody>
           </table>
         </div>
-        {allItems.length > 100 && (
-          <p className="muted-text" style={{ marginTop: 10, marginBottom: 0 }}>
-            Displaying first 100 matching items for fast rendering. Narrow your filter to inspect any
-            of the {allItems.length} items.
-          </p>
+
+        {remainingCount > 0 && (
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 10,
+              alignItems: 'center',
+              marginTop: 14
+            }}
+          >
+            <Button
+              variant="secondary"
+              onClick={() => setVisibleLimit((prev) => prev + PAGE_STEP)}
+            >
+              Load next {Math.min(PAGE_STEP, remainingCount)} ({remainingCount} remaining)
+            </Button>
+            <Button variant="ghost" onClick={() => setVisibleLimit(allItems.length)}>
+              Show all {allItems.length}
+            </Button>
+          </div>
         )}
       </Card>
     </>

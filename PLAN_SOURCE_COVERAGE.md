@@ -80,3 +80,34 @@ The counts above establish **source-document coverage only**. Tracker will NOT b
 3. **CI / QA Gate:**
    - Must execute inside `npm run test` / `npm run verify:plan-parity` with zero skipped assertions before Phase D/F sign-off.
    - Consistent long-session rule note: `[B]` Long Timer Session Safety Guard applies consistently when elapsed duration **exceeds 3 hours (`> 180` minutes)**.
+
+---
+
+## 5. Implemented Plan UI Coverage Matrix (`PlanPage.tsx`, Verified by `planUiCoverage.test.tsx`)
+
+| Blocks | Source Section | Rendered Tab in `PlanPage.tsx` | Responsible Component | Verified Text & Links in DOM |
+|---|---|---|---|---|
+| `B000`–`B001` | Title & 2027 Goal Banner | Header (all tabs) | `PlanPage` | Full title & subtitle |
+| `B002`–`B003` | College calendar 2027 | Overview & Calendar | `PlanPage` (`table`) | All 4 calendar periods |
+| `B004`–`B008` | Do first: internship & placement reality | Overview & Calendar | `PlanPage` (`Card`) | Full intro + 3 bullets + `1` link |
+| `B009`–`B015` | Read this first | Overview & Calendar | `PlanPage` (`Card`) | Intro + all 5 principles |
+| `B016`–`B017` | Resources and how to measure them | Overview & Calendar | `PlanPage` (`table`) | All 9 area rows |
+| `B018`–`B021` | Weekly routine + rest + contests/Sunday re-solve | Overview & Calendar | `PlanPage` (`Card`) | All 7 rows + 2 rule notes |
+| `B022`–`B024` | Week by week: January to April | Weekly & Monthly | `PlanPage` (`table`) | Intro + all 17 weekly rows |
+| `B025`–`B027` | Syllabus by week: SQL and aptitude | Weekly & Monthly + Recording & Aptitude | `PlanPage` | Instruction + all 17 rows |
+| `B028`–`B030` | Core CS: exact topics by week | Core CS & Design | `PlanPage` (`table`) | Protocol + all 14 rows |
+| `B031`–`B033` | System design: exact list | Core CS & Design | `PlanPage` (`table`) | Exclusion rule + 12 rows + `37` watch links |
+| `B034`–`B039` | Interview prep and outreach: exact list | Prep, Outreach & Skills | `PlanPage` (`Card`) | Heading + 5 bullets (incl. 10 STAR stories) |
+| `B040`–`B045` | Your day, in order | Overview & Calendar | `PlanPage` (`Card`) | Heading + 5 ordered steps |
+| `B046`–`B052` | Also part of the plan | Overview & Calendar | `PlanPage` (`Card`) | Heading + 6 standing rules |
+| `B053`–`B055` | Interview skills to add | Prep, Outreach & Skills | `PlanPage` (`table`) | Intro + all 7 skill rows |
+| `B056` | Blank 10×2 table (Source Anomaly) | Source Discrepancies | `PlanPage` (`#10`) | Explicitly documented anomaly card |
+| `B057`–`B060` | Monthly targets (running totals) | Weekly & Monthly | `PlanPage` (`table`) | 8 monthly rows + 2 pace notes |
+| `B061`–`B073` | Applications, portals, steps & templates | Prep, Outreach & Skills | `PlanPage` (`table` + `Card`) | 6 portals (`10` links) + 6 steps + split + 2 templates |
+| `B074`–`B077` | January day-by-day DSA list | DSA (450 + 50) -> Jan | `PlanPage` | Note + 31 rows (`74` LeetCode links) + hard rule |
+| `B078`–`B080` | February day-by-day DSA list | DSA (450 + 50) -> Feb | `PlanPage` | Note + 28 rows (`76` LeetCode links) |
+| `B081`–`B083` | March & April DSA by week | DSA (450 + 50) -> Mar–Apr | `PlanPage` | Note + 9 rows (`175` LeetCode links) |
+| `B084`–`B086` | May to August DSA by month | DSA (450 + 50) -> May–Aug | `PlanPage` | 4 rows (`175` LeetCode links) + Jun–Jul note |
+| `B087`–`B090` | Daily recording topics + rotation | Recording & Aptitude | `PlanPage` (`table`) | Protocol + 17 weeks (`122` prompts) + post-Apr note |
+| `B091`–`B092` | Aptitude links | Recording & Aptitude | `PlanPage` (`table`) | All 16 topics (`32` links) |
+| `B093`–`B100` | Core CS and tool links | Core CS & Design | `PlanPage` (`Card`) | Intro + 6 categories (`20` links) |
