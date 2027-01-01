@@ -1,0 +1,262 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "users": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "profile": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.hasChildren(['passingYear','timezone','weekdayMinutes','weekendMinutes','sundayEveningOff','internshipMode','theme','updatedAtMs'])",
+          "name": { ".validate": "newData.isString() && newData.val().length <= 80" },
+          "passingYear": { ".validate": "newData.isNumber() && newData.val() >= 2020 && newData.val() <= 2035 && newData.val() % 1 === 0" },
+          "institution": { ".validate": "newData.isString() && newData.val().length <= 120" },
+          "course": { ".validate": "newData.isString() && newData.val().length <= 120" },
+          "offerTarget": { ".validate": "newData.isString() && newData.val().length <= 60" },
+          "timezone": { ".validate": "newData.val() === 'Asia/Kolkata'" },
+          "weekdayMinutes": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1440" },
+          "weekendMinutes": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1440" },
+          "sundayEveningOff": { ".validate": "newData.isBoolean()" },
+          "internshipMode": { ".validate": "newData.isBoolean()" },
+          "theme": { ".validate": "newData.val() === 'light' || newData.val() === 'dark'" },
+          "updatedAtMs": { ".validate": "newData.isNumber() && newData.val() > 0" },
+          "$other": { ".validate": false }
+        },
+        "planOverrides": {
+          ".write": "auth != null && auth.uid === $uid",
+          "calendarOverrides": {
+            "mayEndSemStart": { ".validate": "newData.isString() && newData.val().matches(/^\\d{4}-\\d{2}-\\d{2}$/)" },
+            "mayEndSemEnd": { ".validate": "newData.isString() && newData.val().matches(/^\\d{4}-\\d{2}-\\d{2}$/)" },
+            "moonstoneCapacityPct": { ".validate": "newData.isNumber() && newData.val() >= 10 && newData.val() <= 100" },
+            "sundayMaxCapacityPct": { ".validate": "newData.isNumber() && newData.val() >= 10 && newData.val() <= 100" },
+            "mstDailyCapMin": { ".validate": "newData.isNumber() && newData.val() >= 15 && newData.val() <= 360" },
+            "restartDay1Pct": { ".validate": "newData.isNumber() && newData.val() >= 20 && newData.val() <= 100" },
+            "$other": { ".validate": false }
+          },
+          "blockedDates": {
+            "$date": {
+              ".validate": "$date.matches(/^\\d{4}-\\d{2}-\\d{2}$/) && newData.hasChildren(['reason','blockedAtMs'])",
+              "reason": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 120" },
+              "blockedAtMs": { ".validate": "newData.isNumber() && newData.val() >= 0" },
+              "$other": { ".validate": false }
+            }
+          },
+          "weeklyOverrides": {
+            "$wk": {
+              ".validate": "$wk.matches(/^wk_([1-9]|[12][0-9]|3[0-5])$/) && newData.hasChildren(['updatedAtMs'])",
+              "dsaTarget": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 200" },
+              "resolveTarget": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 50" },
+              "devTarget": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 50" },
+              "sqlTarget": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 50" },
+              "aptTarget": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 200" },
+              "appTarget": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 100" },
+              "notes": { ".validate": "newData.isString() && newData.val().length <= 500" },
+              "updatedAtMs": { ".validate": "newData.isNumber() && newData.val() > 0" },
+              "$other": { ".validate": false }
+            }
+          },
+          "monthlyOverrides": {
+            "$ym": {
+              ".validate": "$ym.matches(/^\\d{4}-\\d{2}$/) && newData.hasChildren(['updatedAtMs'])",
+              "dsaTarget": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 600" },
+              "resolveTarget": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 150" },
+              "sqlTarget": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 50" },
+              "aptTarget": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 2000" },
+              "mockTarget": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 50" },
+              "appTarget": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 500" },
+              "milestoneNote": { ".validate": "newData.isString() && newData.val().length <= 200" },
+              "updatedAtMs": { ".validate": "newData.isNumber() && newData.val() > 0" },
+              "$other": { ".validate": false }
+            }
+          },
+          "statusThresholds": {
+            ".validate": "newData.hasChildren(['onTrackMinPct','slightlyBehindMinPct','twoWeekReviewPct','longTimerGuardMin','minForecastElapsedDays','minForecastActiveDays'])",
+            "onTrackMinPct": { ".validate": "newData.isNumber() && newData.val() >= 50 && newData.val() <= 100" },
+            "slightlyBehindMinPct": { ".validate": "newData.isNumber() && newData.val() >= 20 && newData.val() <= 95" },
+            "twoWeekReviewPct": { ".validate": "newData.isNumber() && newData.val() >= 20 && newData.val() <= 100" },
+            "longTimerGuardMin": { ".validate": "newData.isNumber() && newData.val() >= 30 && newData.val() <= 720" },
+            "minForecastElapsedDays": { ".validate": "newData.isNumber() && newData.val() >= 7 && newData.val() <= 60" },
+            "minForecastActiveDays": { ".validate": "newData.isNumber() && newData.val() >= 3 && newData.val() <= 30" },
+            "$other": { ".validate": false }
+          },
+          "$other": { ".validate": false }
+        },
+        "daily": {
+          "$date": {
+            ".validate": "$date.matches(/^\\d{4}-\\d{2}-\\d{2}$/)",
+            "tasks": {
+              "$taskId": {
+                ".write": "auth != null && auth.uid === $uid",
+                ".validate": "!newData.exists() || (newData.hasChildren(['id','category','title','estimatedMin','targetUnits','priority','locked','isCustom','order','allocationOrigin','createdAtMs','updatedAtMs']) && newData.child('id').val() === $taskId)",
+                "id": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 128" },
+                "sourcePlanRef": { ".validate": "newData.isString() && newData.val().length <= 120" },
+                "category": { ".validate": "newData.val().matches(/^(dsa_new|dsa_resolve|dev|core_cs|sql|aptitude|sys_design|recording|mock|app_activity|interview_skill|custom)$/)" },
+                "title": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 200" },
+                "estimatedMin": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1440" },
+                "targetUnits": { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 100 && newData.val() % 1 === 0" },
+                "priority": { ".validate": "newData.val() === 'low' || newData.val() === 'medium' || newData.val() === 'high'" },
+                "locked": { ".validate": "newData.isBoolean()" },
+                "isCustom": { ".validate": "newData.isBoolean()" },
+                "order": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1000" },
+                "allocationOrigin": { ".validate": "newData.val().matches(/^(canonical_daily|canonical_weekly|generated_from_monthly|manual|restart)$/)" },
+                "dependsOnRefs": { "$idx": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 128" } },
+                "skippedAtMs": { ".validate": "newData.isNumber() && newData.val() > 0" },
+                "skipReason": { ".validate": "newData.isString() && newData.val().length <= 200" },
+                "notes": { ".validate": "newData.isString() && newData.val().length <= 1000" },
+                "scheduledPeriodLabel": { ".validate": "newData.isString() && newData.val().length <= 80" },
+                "createdAtMs": { ".validate": "newData.isNumber() && newData.val() > 0" },
+                "updatedAtMs": { ".validate": "newData.isNumber() && newData.val() > 0" },
+                "$other": { ".validate": false }
+              }
+            },
+            "$other": { ".validate": false }
+          }
+        },
+        "logsByMonth": {
+          "$ym": {
+            ".validate": "$ym.matches(/^\\d{4}-\\d{2}$/)",
+            "$logId": {
+              ".write": "auth != null && auth.uid === $uid && newData.exists()",
+              ".validate": "newData.hasChildren(['id','kind','date','durationMin','units','status','clientMutationId','createdAtMs']) && newData.child('id').val() === $logId && newData.child('date').val().beginsWith($ym) && ((!data.exists() && newData.child('status').val() === 'active') || (data.exists() && data.child('status').val() === 'active' && newData.child('status').val() === 'reverted' && newData.child('kind').val() === data.child('kind').val() && newData.child('date').val() === data.child('date').val() && newData.child('durationMin').val() === data.child('durationMin').val() && newData.child('units').val() === data.child('units').val() && newData.child('clientMutationId').val() === data.child('clientMutationId').val() && newData.child('createdAtMs').val() === data.child('createdAtMs').val() && newData.child('problemId').val() === data.child('problemId').val() && newData.child('taskId').val() === data.child('taskId').val() && newData.child('topicId').val() === data.child('topicId').val() && newData.child('fillerWpm').val() === data.child('fillerWpm').val() && newData.child('accuracyPct').val() === data.child('accuracyPct').val() && newData.child('scoreOutOf10').val() === data.child('scoreOutOf10').val() && newData.child('notes').val() === data.child('notes').val() && newData.child('timerStopRequestId').val() === data.child('timerStopRequestId').val()))",
+              "id": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 128" },
+              "kind": { ".validate": "newData.val().matches(/^(dsa_new|dsa_resolve|dev|core_cs|sql|aptitude|sys_design|recording|mock|app_activity|interview_skill|custom)$/)" },
+              "date": { ".validate": "newData.isString() && newData.val().matches(/^\\d{4}-\\d{2}-\\d{2}$/)" },
+              "durationMin": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1440" },
+              "units": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 500" },
+              "status": { ".validate": "newData.val() === 'active' || newData.val() === 'reverted'" },
+              "problemId": { ".validate": "newData.isString() && newData.val().matches(/^lc-[0-9]+$/)" },
+              "taskId": { ".validate": "newData.isString() && newData.val().length <= 128" },
+              "topicId": { ".validate": "newData.isString() && newData.val().length <= 128" },
+              "fillerWpm": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 400" },
+              "accuracyPct": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 100" },
+              "scoreOutOf10": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 10" },
+              "notes": { ".validate": "newData.isString() && newData.val().length <= 2000" },
+              "timerStopRequestId": { ".validate": "newData.isString() && newData.val().length <= 128" },
+              "clientMutationId": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 128" },
+              "createdAtMs": { ".validate": "newData.isNumber() && newData.val() > 0" },
+              "revertedAtMs": { ".validate": "newData.isNumber() && newData.val() > 0" },
+              "revertedByCommitId": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 128" },
+              "$other": { ".validate": false }
+            }
+          }
+        },
+        "dsaProblems": {
+          "$problemId": {
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "$problemId.matches(/^lc-[0-9]+$/) && newData.hasChildren(['problemId','updatedAtMs']) && newData.child('problemId').val() === $problemId",
+            "problemId": { ".validate": "newData.isString()" },
+            "notes": { ".validate": "newData.isString() && newData.val().length <= 4000" },
+            "mistakes": { ".validate": "newData.isString() && newData.val().length <= 2000" },
+            "personalTag": { ".validate": "newData.val().matches(/^(none|revisit|hard|star)$/)" },
+            "nextReviewDate": { ".validate": "newData.isString() && newData.val().matches(/^\\d{4}-\\d{2}-\\d{2}$/)" },
+            "cachedStatusFromLogs": { ".validate": "newData.val().matches(/^(not_touched|attempted|solved_hint|solved|revisit)$/)" },
+            "cachedResolveCount": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 500" },
+            "cachedTotalMinutes": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 50000" },
+            "cachedLastLogAtMs": { ".validate": "newData.isNumber() && newData.val() >= 0" },
+            "updatedAtMs": { ".validate": "newData.isNumber() && newData.val() >= 0" },
+            "$other": { ".validate": false }
+          }
+        },
+        "applications": {
+          "$appId": {
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "!newData.exists() || (newData.hasChildren(['id','company','role','stage','replyReceived','createdAtMs','updatedAtMs']) && newData.child('id').val() === $appId)",
+            "id": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 128" },
+            "company": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 120" },
+            "role": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 120" },
+            "roleType": { ".validate": "newData.isString() && newData.val().length <= 80" },
+            "location": { ".validate": "newData.isString() && newData.val().length <= 120" },
+            "jobUrl": { ".validate": "newData.isString() && newData.val().length <= 500" },
+            "stage": { ".validate": "newData.val().matches(/^(To research|Interested|Preparing|Applied|Referral requested|Assessment|Interview|Offer|Rejected|Withdrawn)$/)" },
+            "replyReceived": { ".validate": "newData.isBoolean()" },
+            "appliedAtDate": { ".validate": "newData.isString() && newData.val().matches(/^\\d{4}-\\d{2}-\\d{2}$/)" },
+            "deadlineDate": { ".validate": "newData.isString() && newData.val().matches(/^\\d{4}-\\d{2}-\\d{2}$/)" },
+            "followUpDate": { ".validate": "newData.isString() && newData.val().matches(/^\\d{4}-\\d{2}-\\d{2}$/)" },
+            "replyReceivedAt": { ".validate": "newData.isString() && newData.val().matches(/^\\d{4}-\\d{2}-\\d{2}$/)" },
+            "assessmentAt": { ".validate": "newData.isString() && newData.val().matches(/^\\d{4}-\\d{2}-\\d{2}$/)" },
+            "interviewAt": { ".validate": "newData.isString() && newData.val().matches(/^\\d{4}-\\d{2}-\\d{2}$/)" },
+            "offerAt": { ".validate": "newData.isString() && newData.val().matches(/^\\d{4}-\\d{2}-\\d{2}$/)" },
+            "rejectedAt": { ".validate": "newData.isString() && newData.val().matches(/^\\d{4}-\\d{2}-\\d{2}$/)" },
+            "withdrawnAt": { ".validate": "newData.isString() && newData.val().matches(/^\\d{4}-\\d{2}-\\d{2}$/)" },
+            "source": { ".validate": "newData.isString() && newData.val().length <= 120" },
+            "stipendOrCtc": { ".validate": "newData.isString() && newData.val().length <= 80" },
+            "batchEligibility": { ".validate": "newData.isString() && newData.val().length <= 80" },
+            "contactName": { ".validate": "newData.isString() && newData.val().length <= 120" },
+            "contactInfo": { ".validate": "newData.isString() && newData.val().length <= 200" },
+            "referredBy": { ".validate": "newData.isString() && newData.val().length <= 120" },
+            "resumeVersion": { ".validate": "newData.isString() && newData.val().length <= 80" },
+            "notes": { ".validate": "newData.isString() && newData.val().length <= 4000" },
+            "interviewNotes": { ".validate": "newData.isString() && newData.val().length <= 4000" },
+            "result": { ".validate": "newData.isString() && newData.val().length <= 120" },
+            "createdAtMs": { ".validate": "newData.isNumber() && newData.val() > 0" },
+            "updatedAtMs": { ".validate": "newData.isNumber() && newData.val() > 0" },
+            "$other": { ".validate": false }
+          }
+        },
+        "timer": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.hasChildren(['state','revision','pausedAccumulatedMs','updatedAtMs']) && ((!data.exists() && newData.child('state').val() === 'idle' && newData.child('revision').val() === 0) || (data.exists() && newData.child('revision').val() === data.child('revision').val() + 1 && ((data.child('state').val() === 'idle' && newData.child('state').val() === 'running') || (data.child('state').val() === 'running' && (newData.child('state').val() === 'paused' || newData.child('state').val() === 'running' || newData.child('state').val() === 'stopping' || newData.child('state').val() === 'idle')) || (data.child('state').val() === 'paused' && (newData.child('state').val() === 'running' || newData.child('state').val() === 'paused' || newData.child('state').val() === 'stopping' || newData.child('state').val() === 'idle')) || (data.child('state').val() === 'stopping' && ((newData.child('state').val() === 'paused' && newData.child('pausedAccumulatedMs').val() >= 0) || (newData.child('state').val() === 'idle' && newData.child('lastStopRequestId').val() === data.child('stopRequestId').val() && newData.child('lastStopLogId').val() === 'timer-' + data.child('activeTimerId').val()))))))",
+          "state": { ".validate": "newData.val().matches(/^(idle|running|paused|stopping)$/)" },
+          "revision": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() % 1 === 0" },
+          "activeTimerId": { ".validate": "newData.isString() && newData.val().length <= 128" },
+          "stopRequestId": { ".validate": "newData.isString() && newData.val().length <= 128" },
+          "lastStopRequestId": { ".validate": "newData.isString() && newData.val().length <= 128" },
+          "lastStopLogId": { ".validate": "newData.isString() && newData.val().length <= 128" },
+          "activeTaskId": { ".validate": "newData.isString() && newData.val().length <= 128" },
+          "activeProblemId": { ".validate": "newData.isString() && newData.val().matches(/^lc-[0-9]+$/)" },
+          "category": { ".validate": "newData.val().matches(/^(dsa_new|dsa_resolve|dev|core_cs|sql|aptitude|sys_design|recording|mock|app_activity|interview_skill|custom)$/)" },
+          "label": { ".validate": "newData.isString() && newData.val().length <= 200" },
+          "targetMinutes": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1440" },
+          "startedAtMs": { ".validate": "newData.isNumber() && newData.val() > 0" },
+          "pausedAccumulatedMs": { ".validate": "newData.isNumber() && newData.val() >= 0" },
+          "pausedAtMs": { ".validate": "newData.isNumber() && newData.val() > 0" },
+          "stoppedAtMs": { ".validate": "newData.isNumber() && newData.val() > 0" },
+          "frozenElapsedMs": { ".validate": "newData.isNumber() && newData.val() >= 0" },
+          "notes": { ".validate": "newData.isString() && newData.val().length <= 2000" },
+          "ownerDeviceId": { ".validate": "newData.isString() && newData.val().length <= 64" },
+          "ownerTabId": { ".validate": "newData.isString() && newData.val().length <= 64" },
+          "syncState": { ".validate": "newData.val() === 'confirmed' || newData.val() === 'provisional_offline'" },
+          "updatedAtMs": { ".validate": "newData.isNumber() && newData.val() > 0" },
+          "$other": { ".validate": false }
+        },
+        "commits": {
+          "$commitId": {
+            ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.exists()",
+            ".validate": "$commitId.matches(/^c-[0-9]{6}-[a-zA-Z0-9_-]{4,64}$/) && newData.hasChildren(['id','seq','timestampMs','deviceId','actionType','summary','mutationId','baseCommitId','changedPaths']) && newData.child('id').val() === $commitId && ((!root.child('users/' + $uid + '/meta/lastCommitId').exists() && newData.child('seq').val() === 1 && newData.child('baseCommitId').val() === 'GENESIS') || (root.child('users/' + $uid + '/meta/lastCommitId').exists() && newData.child('seq').val() === root.child('users/' + $uid + '/meta/commitCount').val() + 1 && newData.child('baseCommitId').val() === root.child('users/' + $uid + '/meta/lastCommitId').val()))",
+            "id": { ".validate": "newData.isString()" },
+            "seq": { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() % 1 === 0" },
+            "timestampMs": { ".validate": "newData.isNumber() && newData.val() > 0" },
+            "deviceId": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 64" },
+            "actionType": { ".validate": "newData.val().matches(/^(bootstrap|log|undo|skip|assign|smart_assign|edit_plan|application|json_edit|restore|import|profile)$/)" },
+            "summary": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 240" },
+            "mutationId": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 128" },
+            "baseCommitId": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 128" },
+            "changedPaths": { ".validate": "newData.hasChildren()" },
+            "$other": { ".validate": false }
+          }
+        },
+        "snapshots": {
+          "$snapId": {
+            ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.exists()",
+            ".validate": "$snapId.matches(/^s-[0-9]{6}-[a-zA-Z0-9_-]{4,64}$/) && newData.hasChildren(['id','createdAtMs','commitId','schemaVersion','payload']) && newData.child('id').val() === $snapId",
+            "id": { ".validate": "newData.isString()" },
+            "createdAtMs": { ".validate": "newData.isNumber() && newData.val() > 0" },
+            "commitId": { ".validate": "newData.isString() && newData.val().matches(/^c-[0-9]{6}-[a-zA-Z0-9_-]{4,64}$/)" },
+            "schemaVersion": { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() % 1 === 0" },
+            "payload": { ".validate": "newData.hasChildren()" },
+            "$other": { ".validate": false }
+          }
+        },
+        "meta": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.hasChildren(['schemaVersion','commitCount','lastCommitId','lastMutationId'])",
+          "schemaVersion": { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() % 1 === 0" },
+          "commitCount": { ".validate": "(!data.exists() && newData.val() === 1) || (data.exists() && newData.val() === data.val() + 1)" },
+          "lastCommitId": { ".validate": "newData.isString() && newData.val().matches(/^c-[0-9]{6}-[a-zA-Z0-9_-]{4,64}$/) && (!data.exists() || newData.val() !== data.val())" },
+          "lastMutationId": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 128" },
+          "$other": { ".validate": false }
+        }
+      }
+    }
+  }
+}
