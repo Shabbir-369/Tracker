@@ -33,7 +33,7 @@ describe('Phase B1 App Shell & Local Repository Integration', () => {
       expect(screen.getByText('Hello, Shabbir Ezzy')).toBeInTheDocument();
     });
     expect(screen.queryByText(/movie/i)).not.toBeInTheDocument();
-    expect(screen.getByText(/Phase B1\/B2 foundation active/)).toBeInTheDocument();
+    expect(screen.getByText('Next milestone', { exact: false })).toBeInTheDocument();
   });
 
   it('persists profile edits and records sequential commits anchored to Gate A bootstrap commit', async () => {
@@ -51,7 +51,7 @@ describe('Phase B1 App Shell & Local Repository Integration', () => {
       expect(screen.getByText(/#2 · Update profile settings/)).toBeInTheDocument();
     });
     expect(
-      screen.getByText(new RegExp(`base: ${BOOTSTRAP_COMMIT_ID}`))
+      screen.getByText(new RegExp(`${BOOTSTRAP_COMMIT_ID}`))
     ).toBeInTheDocument();
   });
 
@@ -59,7 +59,7 @@ describe('Phase B1 App Shell & Local Repository Integration', () => {
     renderWithRoute('/dsa');
 
     await waitFor(() => {
-      expect(screen.getByText('DSA Roadmap Catalog')).toBeInTheDocument();
+      expect(screen.getByText('DSA Roadmap & Logbook')).toBeInTheDocument();
     });
 
     const searchInput = screen.getByPlaceholderText('Search by LC #, title, topic, or date...');

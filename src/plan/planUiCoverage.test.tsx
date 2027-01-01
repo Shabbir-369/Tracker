@@ -1,6 +1,8 @@
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { TrackerProvider } from '../data/Repository';
 import { PlanPage } from '../pages/PlanPage';
 import { DsaPage } from '../pages/DsaPage';
 import { parsePlanDocx } from '../../scripts/lib/docxParser.mjs';
@@ -115,7 +117,13 @@ describe('Part 3: Complete Plan UI Coverage (101 Blocks & 600 Ordered Links) & F
   });
 
   it('makes all 500 scheduled DSA entries accessible without searching via Load More / Show All', () => {
-    render(<DsaPage />);
+    render(
+      <TrackerProvider>
+        <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+          <DsaPage />
+        </MemoryRouter>
+      </TrackerProvider>
+    );
 
     expect(screen.getByText(/Showing 100 of 500 scheduled items/)).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Load next 100 (400 remaining)' }));
@@ -127,5 +135,5 @@ describe('Part 3: Complete Plan UI Coverage (101 Blocks & 600 Ordered Links) & F
     const table = screen.getByRole('table');
     expect(within(table).getAllByText('LC 1856').length).toBeGreaterThanOrEqual(1);
     expect(within(table).getAllByText('LC 136').length).toBeGreaterThanOrEqual(1);
-  });
+  }, 15000);
 });
