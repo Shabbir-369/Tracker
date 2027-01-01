@@ -67,14 +67,16 @@ Extracted programmatically from `Plan, 2027.docx`:
 
 ## 4. Reproducible Application Content Parity Verification Strategy (Phase B/F Gate)
 
-The counts above establish **source-document coverage only**. Tracker will NOT be declared 100% source-content complete until the following automated parity verification is implemented and passes against the codebase:
+The counts above establish **source-document coverage only**. Tracker will NOT be declared 100% source-content complete until the following automated parity verification is implemented and passes directly against `Plan, 2027.docx`:
 
-1. **Deterministic Extractor / Fixture (`scripts/verify-plan-parity.mjs` + `src/plan/canonicalPlan.parity.test.ts`):**
-   - Reads `Plan, 2027.docx` directly from the repo root (parsing `word/document.xml` and `word/_rels/document.xml.rels`), rather than comparing against self-generated summaries.
-2. **Automated Structural & Content Assertions:**
+1. **Deterministic Direct Extractor (`scripts/verify-plan-parity.mjs` + `src/plan/canonicalPlan.parity.test.ts`):**
+   - Reads `Plan, 2027.docx` directly from disk (`word/document.xml` and `word/_rels/document.xml.rels`), rather than relying on pre-baked JSON summaries.
+2. **Exhaustive Full-Content, Ordered Multiset & Independence Assertions:**
+   - **All Original Text Blocks (`B000`–`B100`):** Verifies normalized verbatim equality of **every** original heading, prose paragraph, bullet list item, rule note, outreach template, and table cell text across all 101 blocks—not merely numeric IDs and table counts.
+   - **Ordered Hyperlink Multiset (`600 / 600`):** Compares all `600` hyperlink occurrences using an exact ordered multiset of `(blockIndex, rowIndex, colIndex, linkIndex, anchorText, normalizedUrl)` tuples (`500` LeetCode, `37` System Design, `32` Aptitude, `20` Core CS/Tools, `10` Portals, `1` Medicaps Placements), catching missing, duplicated, swapped, or mis-anchored links.
    - **Problem IDs & Order:** Asserts exact ordered equality between DOCX tables `B076`, `B080`, `B083`, `B085` and `CANONICAL_PLAN.dsaProblems` (`74` Jan + `76` Feb + `175` Mar–Apr + `125` May–Jul = `450` unique new; `50` Aug timed re-solves).
-   - **Hyperlinks (`600 / 600`):** Asserts that every hyperlink URL in the DOCX (LeetCode `500`, System Design `37`, Aptitude `32`, Core CS/Tools `20`, Portals `10`, Medicaps Placements `1`) exists identically inside `CANONICAL_PLAN`.
-   - **Weekly & Monthly Targets:** Asserts field-for-field equality of all `17` rows of `Week by week` (`B024`), `17` rows of `SQL & Aptitude` (`B027`), and `8` data rows + headers of `Monthly targets` (`B058`).
-   - **Topics & Syllabus:** Asserts exact equality of `14` Core CS rows (`B030`), `12` System Design rows (`B033`), `7` Interview skill rows (`B055`), `10` STAR stories (`B035`), `122` Daily recording topics + post-April rotation (`B089`–`B090`), and `4` College Calendar rows (`B003`).
+   - **Independent Weekly & Monthly Targets:** Asserts field-for-field equality of `Week by week` (`B024`, 17 rows), `SQL & Aptitude` (`B027`, 17 rows), and `Monthly targets` (`B058`, 8 data rows + headers) preserved independently with zero synthetic reconciliation.
+   - **All Supporting Tables:** Asserts exact equality of `College calendar` (`B003`, 4 rows), `Resources` (`B017`, 9 rows), `Weekly routine` (`B019`, 7 rows), `Core CS` (`B030`, 14 rows), `System Design` (`B033`, 12 rows), `Interview skills` (`B055`, 7 rows), `Where to apply` (`B063`, 6 rows), `10 STAR stories` (`B035`), `Daily recording topics` (`B089`, 122 topics + `B090` 5-item rotation), `Aptitude links` (`B092`, 16 rows), and `Core CS & tool links` (`B095–B100`).
 3. **CI / QA Gate:**
    - Must execute inside `npm run test` / `npm run verify:plan-parity` with zero skipped assertions before Phase D/F sign-off.
+   - Consistent long-session rule note: `[B]` Long Timer Session Safety Guard applies consistently when elapsed duration **exceeds 3 hours (`> 180` minutes)**.
