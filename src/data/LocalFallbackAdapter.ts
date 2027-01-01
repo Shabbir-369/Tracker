@@ -14,6 +14,18 @@ import {
   validateBackupJson
 } from '../domain/validation/schemas';
 
+function stripEphemeralTimestamps(val: unknown): unknown {
+  if (Array.isArray(val)) return val.map(stripEphemeralTimestamps);
+  if (val !== null && typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(val as Record<string, unknown>).sort()) {
+      if (k === 'updatedAtMs' || k === 'createdAtMs') continue;
+      out[k] = stripEphemeralTimestamps((val as Record<string, unknown>)[k]);
+    }
+    return out;
+  }
+  return val;
+}
 const STORAGE_PREFIX = 'tracker_2027_account_v1_';
 const RECOVERY_PREFIX = 'tracker_2027_recovery_archive_v1_';
 export const RESET_CONFIRMATION_PHRASE = 'RESET MY DATA';
@@ -107,10 +119,33 @@ export class LocalFallbackAdapter implements StorageAdapter {
       (c) => c.mutationId === commit.mutationId
     );
     if (existingWithMutation) {
+      const exPaths = existingWithMutation.changedPaths;
+      const candPaths = commit.changedPaths;
+      const exKeys = Object.keys(exPaths).sort();
+      const candKeys = Object.keys(candPaths).sort();
+      let pathsMatch = JSON.stringify(exKeys) === JSON.stringify(candKeys);
+      if (pathsMatch) {
+        for (const k of exKeys) {
+          const exE = exPaths[k];
+          const cE = candPaths[k];
+          if (!exE || !cE) {
+            pathsMatch = false;
+            break;
+          }
+          const exAfter = JSON.stringify(stripEphemeralTimestamps(exE.after));
+          const cAfter = JSON.stringify(stripEphemeralTimestamps(cE.after));
+          const exBefore = JSON.stringify(stripEphemeralTimestamps(exE.before));
+          const cBefore = JSON.stringify(stripEphemeralTimestamps(cE.before));
+          if (exAfter !== cAfter || (cBefore !== exBefore && cBefore !== exAfter)) {
+            pathsMatch = false;
+            break;
+          }
+        }
+      }
       const sameIntent =
         existingWithMutation.actionType === commit.actionType &&
         existingWithMutation.summary === commit.summary &&
-        JSON.stringify(existingWithMutation.changedPaths) === JSON.stringify(commit.changedPaths);
+        pathsMatch;
       if (sameIntent) {
         return current;
       }

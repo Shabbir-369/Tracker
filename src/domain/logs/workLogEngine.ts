@@ -156,7 +156,7 @@ export function createWorkLogMutation(
     }
   }
 
-  // Idempotency vs conflicting payload check on duplicate clientMutationId
+  // Idempotency vs conflicting payload check across ALL business intent fields
   const existingLogs = getAllLogs(state.logsByMonth);
   const existingByMut = existingLogs.find((l) => l.clientMutationId === input.clientMutationId);
   if (existingByMut) {
@@ -166,7 +166,13 @@ export function createWorkLogMutation(
       existingByMut.durationMin === input.durationMin &&
       existingByMut.units === input.units &&
       (existingByMut.problemId ?? null) === (input.problemId ?? null) &&
-      (existingByMut.taskId ?? null) === (input.taskId ?? null);
+      (existingByMut.taskId ?? null) === (input.taskId ?? null) &&
+      (existingByMut.topicId ?? null) === (input.topicId ?? null) &&
+      (existingByMut.notes ?? null) === (input.notes ?? null) &&
+      (existingByMut.fillerWpm ?? null) === (input.fillerWpm ?? null) &&
+      (existingByMut.accuracyPct ?? null) === (input.accuracyPct ?? null) &&
+      (existingByMut.scoreOutOf10 ?? null) === (input.scoreOutOf10 ?? null) &&
+      (existingByMut.timerStopRequestId ?? null) === (input.timerStopRequestId ?? null);
 
     if (matchesSamePayload) {
       return {

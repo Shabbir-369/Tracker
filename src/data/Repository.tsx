@@ -74,6 +74,55 @@ function shortId(): string {
   return Math.random().toString(36).slice(2, 10).padEnd(8, '0');
 }
 
+function normalizeForRetryCompare(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(normalizeForRetryCompare);
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      if (key === 'updatedAtMs' || key === 'createdAtMs') continue;
+      out[key] = normalizeForRetryCompare((value as Record<string, unknown>)[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+function commitsHaveSameIntent(
+  existing: {
+    actionType: string;
+    summary: string;
+    changedPaths: Record<string, { before: unknown; after: unknown }>;
+  },
+  candidate: {
+    actionType: string;
+    summary: string;
+    changedPaths: Record<string, { before: unknown; after: unknown }>;
+  }
+): boolean {
+  if (existing.actionType !== candidate.actionType || existing.summary !== candidate.summary) {
+    return false;
+  }
+  const exKeys = Object.keys(existing.changedPaths).sort();
+  const candKeys = Object.keys(candidate.changedPaths).sort();
+  if (JSON.stringify(exKeys) !== JSON.stringify(candKeys)) {
+    return false;
+  }
+  for (const key of exKeys) {
+    const exEntry = existing.changedPaths[key];
+    const candEntry = candidate.changedPaths[key];
+    if (!exEntry || !candEntry) return false;
+    const exAfter = JSON.stringify(normalizeForRetryCompare(exEntry.after));
+    const candAfter = JSON.stringify(normalizeForRetryCompare(candEntry.after));
+    if (exAfter !== candAfter) return false;
+    const exBefore = JSON.stringify(normalizeForRetryCompare(exEntry.before));
+    const candBefore = JSON.stringify(normalizeForRetryCompare(candEntry.before));
+    if (candBefore !== exBefore && candBefore !== exAfter) return false;
+  }
+  return true;
+}
+
 export interface TrackerProviderProps {
   children: React.ReactNode;
   adapter?: StorageAdapter;
@@ -163,19 +212,36 @@ export const TrackerProvider: React.FC<TrackerProviderProps> = ({
           const mutationId =
             options?.mutationId ?? `mut-${String(nextSeq).padStart(6, '0')}-${suffix}`;
 
-          // Idempotent short-circuit if same mutationId is already committed in memory
-          const alreadyExists = Object.values(current.commits).some(
-            (c) => c.mutationId === mutationId
-          );
-          if (alreadyExists || current.meta.lastMutationId === mutationId) {
-            return;
-          }
-
           const { next, changedPaths } = applyFn(current, nowMs, {
             commitId,
             mutationId,
             seq: nextSeq
           });
+
+          // Enforce consistent mutation intent check against commits with same mutationId
+          const existingWithMutation = Object.values(current.commits).find(
+            (c) => c.mutationId === mutationId
+          );
+          if (existingWithMutation) {
+            if (
+              commitsHaveSameIntent(existingWithMutation, {
+                actionType,
+                summary,
+                changedPaths
+              })
+            ) {
+              return; // True identical retry: return previously confirmed state without extra commit
+            }
+            throw new Error(
+              `Conflicting mutationId "${mutationId}": already committed with different action, summary, or payload`
+            );
+          }
+
+          if (current.meta.lastMutationId === mutationId) {
+            throw new Error(
+              `Conflicting mutationId "${mutationId}": matches lastMutationId without matching commit intent`
+            );
+          }
 
           const nextState: AccountState = {
             ...next,

@@ -265,4 +265,109 @@ describe('Part 1.2: Serialised Repository Mutation Queue & Failure Recovery', ()
     await waitFor(() => expect(screen.getByTestId('commits')).toHaveTextContent('2'));
     expect(screen.getByTestId('name')).toHaveTextContent('In-Flight User');
   });
+
+  it('rejects conflicting mutationId reuse across profile values, actionTypes, changedPaths, and direct adapter calls', async () => {
+    const adapter = new LocalFallbackAdapter();
+    let ctx!: ReturnType<typeof useTracker>;
+    render(
+      <TrackerProvider adapter={adapter} uid="conflict-test">
+        <Harness onReady={(c) => { ctx = c; }} />
+      </TrackerProvider>
+    );
+    await waitFor(() => expect(screen.getByTestId('commits')).toHaveTextContent('1'));
+
+    const exactMut = 'mut-exact-retry-1';
+    const exactApply = (current: AccountState, nowMs: number) => ({
+      next: {
+        ...current,
+        profile: { ...current.profile, course: 'B.Tech CSE', updatedAtMs: nowMs }
+      },
+      changedPaths: {
+        'profile/course': { before: current.profile.course, after: 'B.Tech CSE' }
+      }
+    });
+    await act(async () => {
+      await ctx.commitChange('profile', 'Set course', exactApply, { mutationId: exactMut });
+      await ctx.commitChange('profile', 'Set course', exactApply, { mutationId: exactMut });
+    });
+    expect(screen.getByTestId('commits')).toHaveTextContent('2');
+
+    // 1. Conflicting profile value with same mutationId -> rejects, commitCount stays 2
+    await act(async () => {
+      await expect(
+        ctx.commitChange(
+          'profile',
+          'Set course',
+          (current, nowMs) => ({
+            next: {
+              ...current,
+              profile: { ...current.profile, course: 'M.Tech AI', updatedAtMs: nowMs }
+            },
+            changedPaths: {
+              'profile/course': { before: 'B.Tech CSE', after: 'M.Tech AI' }
+            }
+          }),
+          { mutationId: exactMut }
+        )
+      ).rejects.toThrow(/Conflicting mutationId/);
+    });
+    await waitFor(() => expect(screen.getByTestId('save-status')).toHaveTextContent('failed'));
+    expect(screen.getByTestId('commits')).toHaveTextContent('2');
+
+    // 2. Conflicting actionType with same mutationId -> rejects, commitCount stays 2
+    await act(async () => {
+      await expect(
+        ctx.commitChange('edit_plan', 'Set course', exactApply, { mutationId: exactMut })
+      ).rejects.toThrow(/Conflicting mutationId/);
+    });
+    expect(screen.getByTestId('commits')).toHaveTextContent('2');
+
+    // 3. Conflicting changedPaths payload with same mutationId -> rejects, commitCount stays 2
+    await act(async () => {
+      await expect(
+        ctx.commitChange(
+          'profile',
+          'Set course',
+          (current, nowMs) => ({
+            next: {
+              ...current,
+              profile: { ...current.profile, course: 'B.Tech CSE', updatedAtMs: nowMs }
+            },
+            changedPaths: {
+              'profile/otherField': { before: 'x', after: 'y' }
+            }
+          }),
+          { mutationId: exactMut }
+        )
+      ).rejects.toThrow(/Conflicting mutationId/);
+    });
+    expect(screen.getByTestId('commits')).toHaveTextContent('2');
+
+    // 4. Adapter directly rejects conflicting payload with existing mutationId
+    const latest = await adapter.loadOrProvisionAccount('conflict-test');
+    await expect(
+      adapter.commitMutation('conflict-test', {
+        nextState: {
+          ...latest,
+          meta: { ...latest.meta, commitCount: 3, lastCommitId: 'c-000003-direct' }
+        },
+        commit: {
+          id: 'c-000003-direct',
+          seq: 3,
+          timestampMs: Date.now(),
+          deviceId: 'test',
+          mutationId: exactMut,
+          actionType: 'profile',
+          summary: 'Set course',
+          baseCommitId: latest.meta.lastCommitId,
+          changedPaths: {
+            'profile/course': { before: 'initial', after: 'Tampered Direct' }
+          }
+        }
+      })
+    ).rejects.toThrow(/Conflicting mutationId/);
+
+    const finalState = await adapter.loadOrProvisionAccount('conflict-test');
+    expect(finalState.meta.commitCount).toBe(2);
+  });
 });

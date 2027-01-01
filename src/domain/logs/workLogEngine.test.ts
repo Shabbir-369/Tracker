@@ -195,7 +195,7 @@ describe('WorkLog Engine, Cross-Record Validation & Projection Reconciliation', 
       )
     ).toThrow(/Inconsistent WorkLog category/);
 
-    // Valid log + conflicting duplicate mutationId check
+    // Valid log with optional fields + conflicting duplicate mutationId check across full payload
     const valid = createWorkLogMutation(
       state,
       {
@@ -205,6 +205,10 @@ describe('WorkLog Engine, Cross-Record Validation & Projection Reconciliation', 
         durationMin: 45,
         units: 1,
         taskId: 'dev-task-1',
+        topicId: 'react-hooks',
+        notes: 'Built custom form',
+        accuracyPct: 85,
+        timerStopRequestId: 'stop-req-1',
         clientMutationId: 'mut-dev-same'
       },
       400
@@ -222,6 +226,10 @@ describe('WorkLog Engine, Cross-Record Validation & Projection Reconciliation', 
           durationMin: 45,
           units: 1,
           taskId: 'dev-task-1',
+          topicId: 'react-hooks',
+          notes: 'Built custom form',
+          accuracyPct: 85,
+          timerStopRequestId: 'stop-req-1',
           clientMutationId: 'mut-dev-same'
         },
         410
@@ -239,11 +247,44 @@ describe('WorkLog Engine, Cross-Record Validation & Projection Reconciliation', 
           durationMin: 90,
           units: 2,
           taskId: 'dev-task-1',
+          topicId: 'react-hooks',
+          notes: 'Built custom form',
+          accuracyPct: 85,
+          timerStopRequestId: 'stop-req-1',
           clientMutationId: 'mut-dev-same'
         },
         420
       )
     ).toThrow(/Conflicting duplicate clientMutationId/);
+
+    // Differing notes, accuracyPct, topicId, or timerStopRequestId must each reject as conflicts
+    for (const override of [
+      { notes: 'Edited notes silently' },
+      { accuracyPct: 92 },
+      { topicId: 'node-express' },
+      { timerStopRequestId: 'stop-req-different' }
+    ]) {
+      expect(() =>
+        createWorkLogMutation(
+          state,
+          {
+            id: 'dev-log-field-conflict',
+            kind: 'dev',
+            date: '2027-01-15',
+            durationMin: 45,
+            units: 1,
+            taskId: 'dev-task-1',
+            topicId: 'react-hooks',
+            notes: 'Built custom form',
+            accuracyPct: 85,
+            timerStopRequestId: 'stop-req-1',
+            ...override,
+            clientMutationId: 'mut-dev-same'
+          },
+          430
+        )
+      ).toThrow(/Conflicting duplicate clientMutationId/);
+    }
   });
 
   it('reconciles projections accurately after several undos and rejects invalid cross-references in backups', () => {
