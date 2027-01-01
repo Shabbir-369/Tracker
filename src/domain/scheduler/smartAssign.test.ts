@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { CANONICAL_PLAN } from '../../plan';
 import { createDefaultMutableState } from '../../data/bootstrap';
-import { assignDailyTaskIntent, createWorkLogMutation } from '../logs/workLogEngine';
+import { assignDailyTaskIntent, createWorkLogMutation, revertWorkLogMutation } from '../logs/workLogEngine';
+import { formatCommitId } from '../../data/bootstrap';
 import { proposeSmartAssign } from './smartAssign';
 
 describe('Deterministic Smart Assign Scheduler — Full Correctness Suite', () => {
@@ -709,5 +710,449 @@ describe('Deterministic Smart Assign Scheduler — Full Correctness Suite', () =
       .flat()
       .filter((t) => t.category === 'sql');
     expect(canonSqlTasks.reduce((s, t) => s + t.targetUnits, 0)).toBe(1);
+  });
+
+  it('enforces authoritative WorkLog unit completion and revert filtering for existing task prerequisites (all 5 cases)', () => {
+    const seedPriorLog = (s0: ReturnType<typeof createDefaultMutableState>) => {
+      const res = createWorkLogMutation(
+        s0,
+        {
+          id: 'seed-jan10-prereq-suite',
+          kind: 'custom',
+          date: '2027-01-10',
+          durationMin: 30,
+          units: 1,
+          clientMutationId: 'mut-seed-jan10-prereq'
+        },
+        80
+      );
+      return { ...s0, logsByMonth: res.nextLogsByMonth };
+    };
+
+    // Case 1: Existing task requires 3 units, has only 1 active WorkLog unit -> remaining 2 cannot fit -> dependent MUST NOT be satisfied
+    {
+      let s1 = seedPriorLog(createDefaultMutableState(100));
+      s1.profile.weekdayMinutes = 30; // Allows only 1 of the 2 remaining 30m units
+      s1.profile.weekendMinutes = 0;
+      s1.planOverrides.blockedDates = {
+        '2027-01-13': { reason: 'busy', blockedAtMs: 100 },
+        '2027-01-14': { reason: 'busy', blockedAtMs: 100 },
+        '2027-01-15': { reason: 'busy', blockedAtMs: 100 },
+        '2027-01-16': { reason: 'busy', blockedAtMs: 100 },
+        '2027-01-17': { reason: 'busy', blockedAtMs: 100 }
+      };
+      const a1 = assignDailyTaskIntent(
+        s1.daily,
+        '2027-01-11',
+        {
+          id: 'prereq-1of3',
+          category: 'custom',
+          title: '3-Unit Prereq',
+          estimatedMin: 90,
+          targetUnits: 3,
+          priority: 'high',
+          locked: false,
+          isCustom: true,
+          allocationOrigin: 'manual'
+        },
+        100
+      );
+      s1 = { ...s1, daily: a1.nextDaily };
+      const l1 = createWorkLogMutation(
+        s1,
+        {
+          id: 'log-1of3',
+          kind: 'custom',
+          date: '2027-01-11',
+          durationMin: 30,
+          units: 1,
+          taskId: 'prereq-1of3',
+          clientMutationId: 'mut-1of3'
+        },
+        110
+      );
+      s1 = { ...s1, logsByMonth: l1.nextLogsByMonth };
+
+      const prop1 = proposeSmartAssign({
+        canonicalPlan: CANONICAL_PLAN,
+        state: s1,
+        todayIst: '2027-01-12',
+        weekStartDate: '2027-01-11',
+        extraCandidates: [
+          {
+            sourcePlanRef: 'dep-needs-1of3',
+            category: 'custom',
+            title: 'Dependent After 3-Unit Prereq',
+            estimatedMin: 15,
+            targetUnits: 1,
+            priority: 'high',
+            dependsOnRefs: ['prereq-1of3']
+          }
+        ]
+      });
+
+      const allPlaced = Object.values(prop1.proposedByDate).flat();
+      expect(allPlaced.some((t) => t.sourcePlanRef === 'dep-needs-1of3')).toBe(false);
+      // Remaining work = 2 units; 1 placed on Jan 12 (30m), 1 reported unplaced; dependent blocked
+      expect(allPlaced.filter((t) => t.sourcePlanRef === 'prereq-1of3').reduce((sum, t) => sum + t.targetUnits, 0)).toBe(1);
+      expect(prop1.unplacedRemainder.find((u) => u.sourcePlanRef === 'prereq-1of3')?.units).toBe(1);
+      expect(prop1.unplacedRemainder.find((u) => u.sourcePlanRef === 'dep-needs-1of3')?.reason).toContain(
+        'Prerequisite "prereq-1of3"'
+      );
+
+      // Also verify locked past-day partial prerequisite blocks dependents cleanly without treating 1/3 as complete
+      let sLocked = createDefaultMutableState(100);
+      const aLocked = assignDailyTaskIntent(
+        sLocked.daily,
+        '2027-01-11',
+        {
+          id: 'prereq-locked-1of3',
+          category: 'custom',
+          title: 'Locked Partial Prereq',
+          estimatedMin: 90,
+          targetUnits: 3,
+          priority: 'high',
+          locked: true,
+          isCustom: true,
+          allocationOrigin: 'manual'
+        },
+        100
+      );
+      sLocked = { ...sLocked, daily: aLocked.nextDaily };
+      const lLocked = createWorkLogMutation(
+        sLocked,
+        {
+          id: 'log-locked-1of3',
+          kind: 'custom',
+          date: '2027-01-11',
+          durationMin: 30,
+          units: 1,
+          taskId: 'prereq-locked-1of3',
+          clientMutationId: 'mut-locked-1of3'
+        },
+        110
+      );
+      sLocked = { ...sLocked, logsByMonth: lLocked.nextLogsByMonth };
+      const propLocked = proposeSmartAssign({
+        canonicalPlan: CANONICAL_PLAN,
+        state: sLocked,
+        todayIst: '2027-01-12',
+        weekStartDate: '2027-01-11',
+        extraCandidates: [
+          {
+            sourcePlanRef: 'dep-locked-partial',
+            category: 'custom',
+            title: 'Dependent After Locked Partial',
+            estimatedMin: 15,
+            targetUnits: 1,
+            priority: 'high',
+            dependsOnRefs: ['prereq-locked-1of3']
+          }
+        ]
+      });
+      expect(Object.values(propLocked.proposedByDate).flat().some((t) => t.sourcePlanRef === 'dep-locked-partial')).toBe(false);
+      expect(propLocked.unplacedRemainder.find((u) => u.sourcePlanRef === 'prereq-locked-1of3')?.units).toBe(2);
+      expect(propLocked.unplacedRemainder.find((u) => u.sourcePlanRef === 'dep-locked-partial')?.reason).toContain(
+        'Prerequisite "prereq-locked-1of3"'
+      );
+    }
+
+    // Case 2: Existing task requires 3 units, has all 3 active units -> dependent candidate MAY be scheduled
+    {
+      let s2 = seedPriorLog(createDefaultMutableState(100));
+      s2.profile.weekdayMinutes = 300;
+      const a2 = assignDailyTaskIntent(
+        s2.daily,
+        '2027-01-11',
+        {
+          id: 'prereq-3of3',
+          category: 'custom',
+          title: 'Full 3-Unit Prereq',
+          estimatedMin: 90,
+          targetUnits: 3,
+          priority: 'high',
+          locked: false,
+          isCustom: true,
+          allocationOrigin: 'manual'
+        },
+        100
+      );
+      s2 = { ...s2, daily: a2.nextDaily };
+      const l2 = createWorkLogMutation(
+        s2,
+        {
+          id: 'log-3of3',
+          kind: 'custom',
+          date: '2027-01-11',
+          durationMin: 90,
+          units: 3,
+          taskId: 'prereq-3of3',
+          clientMutationId: 'mut-3of3'
+        },
+        110
+      );
+      s2 = { ...s2, logsByMonth: l2.nextLogsByMonth };
+
+      const prop2 = proposeSmartAssign({
+        canonicalPlan: CANONICAL_PLAN,
+        state: s2,
+        todayIst: '2027-01-12',
+        weekStartDate: '2027-01-11',
+        extraCandidates: [
+          {
+            sourcePlanRef: 'dep-after-3of3',
+            category: 'custom',
+            title: 'Dependent After Complete Prereq',
+            estimatedMin: 15,
+            targetUnits: 1,
+            priority: 'high',
+            dependsOnRefs: ['prereq-3of3']
+          }
+        ]
+      });
+      const placed2 = Object.values(prop2.proposedByDate).flat();
+      expect(placed2.some((t) => t.sourcePlanRef === 'dep-after-3of3')).toBe(true);
+      expect(placed2.some((t) => t.sourcePlanRef === 'prereq-3of3')).toBe(false);
+    }
+
+    // Case 3: Existing task requires 3 units, 1 active + 2 allocated by Smart Assign -> dependent scheduled ONLY on/after remaining allocation!
+    {
+      let s3 = seedPriorLog(createDefaultMutableState(100));
+      s3.profile.weekdayMinutes = 300;
+      s3.profile.weekendMinutes = 0;
+      // Leave Tue Jan 12 with ONLY 20m open (enough for 15m dependent, NOT for 60m/30m-per-unit prereq remainder),
+      // block Wed Jan 13, and leave Thu Jan 14 wide open (300m) for the remaining 2 units -> dependent MUST land >= Jan 14!
+      const lockTue = assignDailyTaskIntent(
+        s3.daily,
+        '2027-01-12',
+        {
+          id: 'tue-locked-blocker',
+          category: 'custom',
+          title: 'Locked Tue Filler',
+          estimatedMin: 280,
+          targetUnits: 1,
+          priority: 'medium',
+          locked: true,
+          isCustom: true,
+          allocationOrigin: 'manual'
+        },
+        95
+      );
+      s3 = { ...s3, daily: lockTue.nextDaily };
+      s3.planOverrides.blockedDates = {
+        '2027-01-13': { reason: 'busy', blockedAtMs: 100 },
+        '2027-01-15': { reason: 'busy', blockedAtMs: 100 }
+      };
+
+      const a3 = assignDailyTaskIntent(
+        s3.daily,
+        '2027-01-11',
+        {
+          id: 'prereq-split-finish',
+          category: 'custom',
+          title: 'Partial Prereq Finish',
+          estimatedMin: 90,
+          targetUnits: 3,
+          priority: 'high',
+          locked: false,
+          isCustom: true,
+          allocationOrigin: 'manual'
+        },
+        100
+      );
+      s3 = { ...s3, daily: a3.nextDaily };
+      const l3 = createWorkLogMutation(
+        s3,
+        {
+          id: 'log-partial-1',
+          kind: 'custom',
+          date: '2027-01-11',
+          durationMin: 30,
+          units: 1,
+          taskId: 'prereq-split-finish',
+          clientMutationId: 'mut-split-1'
+        },
+        110
+      );
+      s3 = { ...s3, logsByMonth: l3.nextLogsByMonth };
+
+      const prop3 = proposeSmartAssign({
+        canonicalPlan: CANONICAL_PLAN,
+        state: s3,
+        todayIst: '2027-01-12',
+        weekStartDate: '2027-01-11',
+        extraCandidates: [
+          {
+            sourcePlanRef: 'dep-after-remaining-2',
+            category: 'custom',
+            title: 'Dependent Must Wait For Remaining 2 Units',
+            estimatedMin: 15,
+            targetUnits: 1,
+            priority: 'high',
+            preferredDayOfWeek: [2], // Strongly prefers Tue Jan 12, MUST wait until Thu Jan 14!
+            dependsOnRefs: ['prereq-split-finish']
+          }
+        ]
+      });
+
+      const remPlacement = Object.entries(prop3.proposedByDate).flatMap(([d, arr]) =>
+        arr.filter((t) => t.sourcePlanRef === 'prereq-split-finish').map((t) => ({ d, units: t.targetUnits }))
+      );
+      const depPlacement = Object.entries(prop3.proposedByDate).flatMap(([d, arr]) =>
+        arr.filter((t) => t.sourcePlanRef === 'dep-after-remaining-2').map(() => ({ d }))
+      );
+
+      expect(remPlacement.reduce((s, r) => s + r.units, 0)).toBe(2);
+      expect(remPlacement[0]?.d).toBe('2027-01-14');
+      expect(depPlacement).toHaveLength(1);
+      expect(depPlacement[0]!.d >= remPlacement[0]!.d).toBe(true);
+    }
+
+    // Case 4: Several separate active WorkLogs whose combined units satisfy the 3-unit target -> dependent MAY be scheduled
+    {
+      let s4 = seedPriorLog(createDefaultMutableState(100));
+      s4.profile.weekdayMinutes = 300;
+      const a4 = assignDailyTaskIntent(
+        s4.daily,
+        '2027-01-11',
+        {
+          id: 'prereq-combined-logs',
+          category: 'custom',
+          title: 'Multi-Log Prereq',
+          estimatedMin: 90,
+          targetUnits: 3,
+          priority: 'high',
+          locked: false,
+          isCustom: true,
+          allocationOrigin: 'manual'
+        },
+        100
+      );
+      s4 = { ...s4, daily: a4.nextDaily };
+
+      for (const [idx, dt] of ['2027-01-11', '2027-01-11', '2027-01-12'].entries()) {
+        const lm = createWorkLogMutation(
+          s4,
+          {
+            id: `multi-log-${idx}`,
+            kind: 'custom',
+            date: dt,
+            durationMin: 30,
+            units: 1,
+            taskId: 'prereq-combined-logs',
+            clientMutationId: `mut-comb-${idx}`
+          },
+          110 + idx
+        );
+        s4 = { ...s4, logsByMonth: lm.nextLogsByMonth };
+      }
+
+      const prop4 = proposeSmartAssign({
+        canonicalPlan: CANONICAL_PLAN,
+        state: s4,
+        todayIst: '2027-01-13',
+        weekStartDate: '2027-01-11',
+        extraCandidates: [
+          {
+            sourcePlanRef: 'dep-after-combined',
+            category: 'custom',
+            title: 'Dependent After Combined Logs',
+            estimatedMin: 15,
+            targetUnits: 1,
+            priority: 'high',
+            dependsOnRefs: ['prereq-combined-logs']
+          }
+        ]
+      });
+      expect(Object.values(prop4.proposedByDate).flat().some((t) => t.sourcePlanRef === 'dep-after-combined')).toBe(true);
+    }
+
+    // Case 5: Reverted WorkLogs must NOT count toward prerequisite completion
+    {
+      let s5 = seedPriorLog(createDefaultMutableState(100));
+      s5.profile.weekdayMinutes = 0; // Block future capacity so undone units cannot be re-scheduled
+      s5.profile.weekendMinutes = 0;
+      const a5 = assignDailyTaskIntent(
+        s5.daily,
+        '2027-01-11',
+        {
+          id: 'prereq-reverted-logs',
+          category: 'custom',
+          title: 'Prereq With Reverted Logs',
+          estimatedMin: 90,
+          targetUnits: 3,
+          priority: 'high',
+          locked: false,
+          isCustom: true,
+          allocationOrigin: 'manual'
+        },
+        100
+      );
+      s5 = { ...s5, daily: a5.nextDaily };
+
+      // Log 1 active unit + 2 units that are then reverted (so only 1 active unit remains!)
+      const actL = createWorkLogMutation(
+        s5,
+        {
+          id: 'active-1-of-rev',
+          kind: 'custom',
+          date: '2027-01-11',
+          durationMin: 30,
+          units: 1,
+          taskId: 'prereq-reverted-logs',
+          clientMutationId: 'mut-rev-a1'
+        },
+        110
+      );
+      s5 = { ...s5, logsByMonth: actL.nextLogsByMonth };
+
+      const toRevL = createWorkLogMutation(
+        s5,
+        {
+          id: 'reverted-2-units',
+          kind: 'custom',
+          date: '2027-01-11',
+          durationMin: 60,
+          units: 2,
+          taskId: 'prereq-reverted-logs',
+          clientMutationId: 'mut-rev-r2'
+        },
+        120
+      );
+      s5 = { ...s5, logsByMonth: toRevL.nextLogsByMonth };
+
+      const revRes = revertWorkLogMutation(
+        s5,
+        '2027-01',
+        'reverted-2-units',
+        formatCommitId(2, 'undo'),
+        130
+      );
+      s5 = { ...s5, logsByMonth: revRes.nextLogsByMonth };
+
+      const prop5 = proposeSmartAssign({
+        canonicalPlan: CANONICAL_PLAN,
+        state: s5,
+        todayIst: '2027-01-12',
+        weekStartDate: '2027-01-11',
+        extraCandidates: [
+          {
+            sourcePlanRef: 'dep-after-reverted',
+            category: 'custom',
+            title: 'Dependent After Reverted Prereq',
+            estimatedMin: 15,
+            targetUnits: 1,
+            priority: 'high',
+            dependsOnRefs: ['prereq-reverted-logs']
+          }
+        ]
+      });
+
+      expect(Object.values(prop5.proposedByDate).flat().some((t) => t.sourcePlanRef === 'dep-after-reverted')).toBe(false);
+      expect(prop5.unplacedRemainder.find((u) => u.sourcePlanRef === 'prereq-reverted-logs')?.units).toBe(2);
+      expect(prop5.unplacedRemainder.find((u) => u.sourcePlanRef === 'dep-after-reverted')?.reason).toContain(
+        'Prerequisite "prereq-reverted-logs"'
+      );
+    }
   });
 });

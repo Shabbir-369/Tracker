@@ -109,6 +109,8 @@ interface InternalCandidate {
   dependsOnRefs: string[];
   rationaleBase: string;
   existingMovedTaskId?: string;
+  originalDate?: string;
+  aliasRefs?: string[];
 }
 
 const PRIORITY_RANK: Record<'high' | 'medium' | 'low', number> = {
@@ -414,17 +416,40 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
     proposedByDate[d] = [];
   }
 
-  // Track covered units from FULL period [periodStartDate..endDate] so midweek invocation counts Mon/Tue logs!
+  // Track separate authority layers:
+  // - activeLoggedTaskIds: any task with >= 1 active WorkLog unit (NEVER proof of full completion)
+  // - completedPrereqDates: refs proven 'done' via authoritative computeTaskCompletion(task, activeLogs)
+  // - scheduledPrereqDates: refs whose remaining units are locked/retained in place on d >= activeStartFloor
+  // - blockedPrereqRefs: skipped or unresolvable locked past-day prerequisites
   const coveredRefs = new Set<string>();
-  const refScheduledDate = new Map<string, string>();
+  const activeLoggedTaskIds = new Set<string>();
+  const completedPrereqDates = new Map<string, string>();
+  const scheduledPrereqDates = new Map<string, string>();
+  const blockedPrereqRefs = new Set<string>();
   const retainedUnitsByCategory = new Map<WorkCategory, number>();
   const unlockedTasksToReschedule: { task: DailyTaskIntent; originalDate: string; remainingUnits: number; remainingMin: number }[] = [];
+  const unplacedRemainder: SmartAssignProposal['unplacedRemainder'] = [];
 
-  // Record dates of any already completed refs from activeLogs
   for (const l of activeLogs) {
-    if (l.date >= periodStartDate && l.date <= endDate && l.taskId) {
-      coveredRefs.add(l.taskId);
-      refScheduledDate.set(l.taskId, l.date);
+    if (l.taskId && l.units > 0) {
+      activeLoggedTaskIds.add(l.taskId);
+    }
+  }
+
+  // Record authoritatively completed prerequisite tasks from earlier dates (< periodStartDate) without altering this period's quotas
+  for (const [d, dayEntry] of Object.entries(state.daily)) {
+    if (d >= periodStartDate) continue;
+    for (const t of Object.values(dayEntry?.tasks ?? {})) {
+      const comp = computeTaskCompletion(t, activeLogs);
+      if (comp.status === 'done') {
+        const completionDate = activeLogs
+          .filter((l) => l.taskId === t.id && l.units > 0)
+          .reduce((mx, l) => (l.date > mx ? l.date : mx), d);
+        completedPrereqDates.set(t.id, completionDate);
+        if (t.sourcePlanRef) {
+          completedPrereqDates.set(t.sourcePlanRef, completionDate);
+        }
+      }
     }
   }
 
@@ -432,7 +457,7 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
     const tasks = Object.values(state.daily[d]?.tasks ?? {}).sort(
       (a, b) => a.order - b.order || a.id.localeCompare(b.id)
     );
-    const dayInfo = capacityByDate[d]!;
+    const dayInfo = capacityByDate[d];
     const evalRows: {
       task: DailyTaskIntent;
       remainingUnits: number;
@@ -441,17 +466,17 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
 
     for (const t of tasks) {
       const comp = computeTaskCompletion(t, activeLogs);
-      if (t.sourcePlanRef && comp.status === 'done') {
-        coveredRefs.add(t.sourcePlanRef);
-        refScheduledDate.set(t.sourcePlanRef, d);
-      }
-
-      if (d < activeStartFloor) {
-        continue; // Past day within same week: its logs are counted in activeLogs already
-      }
-
       if (comp.status === 'done') {
-        if (!t.locked) {
+        const completionDate = activeLogs
+          .filter((l) => l.taskId === t.id && l.units > 0)
+          .reduce((mx, l) => (l.date > mx ? l.date : mx), d);
+        coveredRefs.add(t.id);
+        completedPrereqDates.set(t.id, completionDate);
+        if (t.sourcePlanRef) {
+          coveredRefs.add(t.sourcePlanRef);
+          completedPrereqDates.set(t.sourcePlanRef, completionDate);
+        }
+        if (d >= activeStartFloor && !t.locked) {
           existingUnlockedActions.push({
             taskId: t.id,
             originalDate: d,
@@ -463,7 +488,9 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
         continue;
       }
       if (t.skippedAtMs || comp.status === 'skipped') {
-        if (!t.locked) {
+        blockedPrereqRefs.add(t.id);
+        if (t.sourcePlanRef) blockedPrereqRefs.add(t.sourcePlanRef);
+        if (d >= activeStartFloor && !t.locked) {
           existingUnlockedActions.push({
             taskId: t.id,
             originalDate: d,
@@ -480,10 +507,43 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
         0,
         Math.round((t.estimatedMin * remainingUnits) / Math.max(1, t.targetUnits))
       );
+
+      if (d < activeStartFloor) {
+        if (remainingUnits > 0) {
+          if (!t.locked) {
+            // Unfinished unlocked task on past day (possibly partially logged): relocate/schedule remaining units cleanly
+            unlockedTasksToReschedule.push({ task: t, originalDate: d, remainingUnits, remainingMin });
+          } else {
+            // Locked onto a past day with unfinished units -> cannot be allocated or treated as complete
+            coveredRefs.add(t.id);
+            blockedPrereqRefs.add(t.id);
+            if (t.sourcePlanRef) {
+              coveredRefs.add(t.sourcePlanRef);
+              blockedPrereqRefs.add(t.sourcePlanRef);
+            }
+            if (!t.isCustom) {
+              retainedUnitsByCategory.set(
+                t.category,
+                (retainedUnitsByCategory.get(t.category) ?? 0) + remainingUnits
+              );
+            }
+            unplacedRemainder.push({
+              sourcePlanRef: t.sourcePlanRef ?? t.id,
+              category: t.category,
+              title: t.title,
+              units: remainingUnits,
+              minutes: remainingMin,
+              reason: `Locked on past day ${d} with ${remainingUnits} unfinished unit(s)`
+            });
+          }
+        }
+        continue;
+      }
+
       evalRows.push({ task: t, remainingUnits, remainingMin });
     }
 
-    if (d < activeStartFloor) {
+    if (d < activeStartFloor || !dayInfo) {
       continue;
     }
 
@@ -498,10 +558,21 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
           `Day ${d} is overloaded by ${Math.abs(dayInfo.availableMin)} min due to locked task "${t.title}".`
         );
       }
-      if (t.sourcePlanRef) {
-        coveredRefs.add(t.sourcePlanRef);
-        refScheduledDate.set(t.sourcePlanRef, d);
+      coveredRefs.add(t.id);
+      if (t.sourcePlanRef) coveredRefs.add(t.sourcePlanRef);
+
+      const lockedUnavailable =
+        dayInfo.mode === 'blocked' ||
+        ((dayInfo.mode === 'mst1' || dayInfo.mode === 'mst2' || dayInfo.mode === 'may_end_sem') &&
+          t.category === 'dev');
+      if (lockedUnavailable) {
+        blockedPrereqRefs.add(t.id);
+        if (t.sourcePlanRef) blockedPrereqRefs.add(t.sourcePlanRef);
+      } else {
+        scheduledPrereqDates.set(t.id, d);
+        if (t.sourcePlanRef) scheduledPrereqDates.set(t.sourcePlanRef, d);
       }
+
       if (!t.isCustom) {
         retainedUnitsByCategory.set(
           t.category,
@@ -522,9 +593,11 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
         dayInfo.retainedUnlockedMin += remainingMin;
         dayInfo.availableMin =
           dayInfo.baseBudgetMin - dayInfo.lockedUsedMin - dayInfo.retainedUnlockedMin - dayInfo.proposedMin;
+        coveredRefs.add(t.id);
+        scheduledPrereqDates.set(t.id, d);
         if (t.sourcePlanRef) {
           coveredRefs.add(t.sourcePlanRef);
-          refScheduledDate.set(t.sourcePlanRef, d);
+          scheduledPrereqDates.set(t.sourcePlanRef, d);
         }
         if (!t.isCustom) {
           retainedUnitsByCategory.set(
@@ -545,6 +618,7 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
       }
     }
   }
+  void activeLoggedTaskIds;
 
   const effectiveWeeks = getEffectiveWeeklyTargets(state.planOverrides);
   const weekNum = weekWin?.weekNumber ?? null;
@@ -577,7 +651,9 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
   // Re-include unlocked tasks needing relocation FIRST (respecting existing work!)
   for (const item of unlockedTasksToReschedule) {
     const ref = item.task.sourcePlanRef ?? item.task.id;
+    const aliasRefs = item.task.sourcePlanRef && item.task.sourcePlanRef !== item.task.id ? [item.task.id] : [];
     coveredRefs.add(ref);
+    coveredRefs.add(item.task.id);
     if (!item.task.isCustom) {
       retainedUnitsByCategory.set(
         item.task.category,
@@ -594,8 +670,10 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
       allocationOrigin: item.task.allocationOrigin,
       disallowedDuringExams: item.task.category === 'dev',
       dependsOnRefs: item.task.dependsOnRefs ?? [],
-      rationaleBase: `Relocated from ${item.originalDate} (day unavailable or overloaded)`,
-      existingMovedTaskId: item.task.id
+      rationaleBase: `Relocated remaining ${item.remainingUnits} unit(s) from ${item.originalDate}`,
+      existingMovedTaskId: item.task.id,
+      originalDate: item.originalDate,
+      aliasRefs
     });
   }
 
@@ -819,12 +897,18 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
   }
 
   // Topological dependency sort + priority ranking (high -> medium -> low)
-  const unplacedRemainder: SmartAssignProposal['unplacedRemainder'] = [];
   const remaining = candidates.slice().sort(
     (a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority]
   );
+  const refScheduledDate = new Map<string, string>();
+  for (const [ref, dt] of completedPrereqDates.entries()) {
+    refScheduledDate.set(ref, dt);
+  }
+  for (const [ref, dt] of scheduledPrereqDates.entries()) {
+    refScheduledDate.set(ref, dt);
+  }
   const completedInRun = new Set<string>(refScheduledDate.keys());
-  const failedRefs = new Set<string>();
+  const failedRefs = new Set<string>(blockedPrereqRefs);
 
   const scheduleSingleSlice = (
     c: InternalCandidate,
@@ -904,6 +988,7 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
       if (brokenDep) {
         deferred.splice(i, 1);
         failedRefs.add(c.sourcePlanRef);
+        for (const alias of c.aliasRefs ?? []) failedRefs.add(alias);
         unplacedRemainder.push({
           sourcePlanRef: c.sourcePlanRef,
           category: c.category,
@@ -938,10 +1023,14 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
       if (fullDay) {
         completedInRun.add(c.sourcePlanRef);
         refScheduledDate.set(c.sourcePlanRef, fullDay);
+        for (const alias of c.aliasRefs ?? []) {
+          completedInRun.add(alias);
+          refScheduledDate.set(alias, fullDay);
+        }
         if (c.existingMovedTaskId) {
           existingUnlockedActions.push({
             taskId: c.existingMovedTaskId,
-            originalDate: 'prior-day',
+            originalDate: c.originalDate ?? 'prior-day',
             title: c.title,
             action: 'moved',
             targetDate: fullDay,
@@ -995,8 +1084,23 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
         if (unitsLeft === 0) {
           completedInRun.add(c.sourcePlanRef);
           if (latestDay) refScheduledDate.set(c.sourcePlanRef, latestDay);
+          for (const alias of c.aliasRefs ?? []) {
+            completedInRun.add(alias);
+            if (latestDay) refScheduledDate.set(alias, latestDay);
+          }
+          if (c.existingMovedTaskId && latestDay) {
+            existingUnlockedActions.push({
+              taskId: c.existingMovedTaskId,
+              originalDate: c.originalDate ?? 'prior-day',
+              title: c.title,
+              action: 'moved',
+              targetDate: latestDay,
+              reason: c.rationaleBase
+            });
+          }
         } else {
           failedRefs.add(c.sourcePlanRef);
+          for (const alias of c.aliasRefs ?? []) failedRefs.add(alias);
           unplacedRemainder.push({
             sourcePlanRef: c.sourcePlanRef,
             category: c.category,
@@ -1018,6 +1122,7 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
         0
       );
       failedRefs.add(c.sourcePlanRef);
+      for (const alias of c.aliasRefs ?? []) failedRefs.add(alias);
       unplacedRemainder.push({
         sourcePlanRef: c.sourcePlanRef,
         category: c.category,
