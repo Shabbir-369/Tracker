@@ -90,13 +90,17 @@ export const PlanPage: React.FC = () => {
               <p style={{ marginTop: 0 }}>
                 {CANONICAL_PLAN.overview.doFirstIntro.text}{' '}
                 {CANONICAL_PLAN.overview.doFirstIntro.links[0] && (
-                  <a
-                    href={CANONICAL_PLAN.overview.doFirstIntro.links[0].url}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    ({CANONICAL_PLAN.overview.doFirstIntro.links[0].anchorText})
-                  </a>
+                  <>
+                    (
+                    <a
+                      href={CANONICAL_PLAN.overview.doFirstIntro.links[0].url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {CANONICAL_PLAN.overview.doFirstIntro.links[0].anchorText}
+                    </a>
+                    )
+                  </>
                 )}
               </p>
               <ul style={{ margin: '8px 0 0', paddingLeft: 18 }}>

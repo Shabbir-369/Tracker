@@ -1,7 +1,7 @@
 # Plan Source Coverage Inventory — `Plan, 2027.docx`
 
 > **Canonical Source:** `Plan, 2027.docx` (15 pages A4, SHA-256: `ddf417b324def8fc59eaf675f0b0dd8e9a3729d9ae7c0dc539193da49bee45ec`)
-> **Scope of This Document:** Establishes the **source-document inventory** of `Plan, 2027.docx` extracted directly from `word/document.xml`, `word/_rels/document.xml.rels`, and `word/footer*.xml`, cross-checked against a 15-page LibreOffice PDF export. Because Phase B application implementation has **not started yet**, these counts verify source extraction accuracy only—not implemented application parity (see **Section 4** for the automated parity test plan required before claiming application completeness).
+> **Verification Status:** Milestones **B1–B3** are implemented on branch `feat/phase-b`. Direct OpenXML canonical extraction (`scripts/extract-canonical-plan.mjs`), automated parity verification (`scripts/verify-plan-parity.mjs`), and React DOM UI coverage (`src/plan/planUiCoverage.test.tsx`) are implemented and passing for all `101 / 101` blocks and `600 / 600` ordered `(anchorText, url)` hyperlinks. Interactive task execution (`B4`), Career/Analytics (`E`), and Firebase rules/emulator (`B/F`) remain queued for subsequent milestones.
 
 ---
 
@@ -65,9 +65,9 @@ Extracted programmatically from `Plan, 2027.docx`:
 
 ---
 
-## 4. Reproducible Application Content Parity Verification Strategy (Phase B/F Gate)
+## 4. Reproducible Application Content Parity Verification (`verify-plan-parity` & `planUiCoverage`)
 
-The counts above establish **source-document coverage only**. Tracker will NOT be declared 100% source-content complete until the following automated parity verification is implemented and passes directly against `Plan, 2027.docx`:
+Tracker verifies source-document and UI parity directly against `Plan, 2027.docx`:
 
 1. **Deterministic Direct Extractor (`scripts/verify-plan-parity.mjs` + `src/plan/canonicalPlan.parity.test.ts`):**
    - Reads `Plan, 2027.docx` directly from disk (`word/document.xml` and `word/_rels/document.xml.rels`), rather than relying on pre-baked JSON summaries.
@@ -77,8 +77,9 @@ The counts above establish **source-document coverage only**. Tracker will NOT b
    - **Problem IDs & Order:** Asserts exact ordered equality between DOCX tables `B076`, `B080`, `B083`, `B085` and `CANONICAL_PLAN.dsaProblems` (`74` Jan + `76` Feb + `175` Mar–Apr + `125` May–Jul = `450` unique new; `50` Aug timed re-solves).
    - **Independent Weekly & Monthly Targets:** Asserts field-for-field equality of `Week by week` (`B024`, 17 rows), `SQL & Aptitude` (`B027`, 17 rows), and `Monthly targets` (`B058`, 8 data rows + headers) preserved independently with zero synthetic reconciliation.
    - **All Supporting Tables:** Asserts exact equality of `College calendar` (`B003`, 4 rows), `Resources` (`B017`, 9 rows), `Weekly routine` (`B019`, 7 rows), `Core CS` (`B030`, 14 rows), `System Design` (`B033`, 12 rows), `Interview skills` (`B055`, 7 rows), `Where to apply` (`B063`, 6 rows), `10 STAR stories` (`B035`), `Daily recording topics` (`B089`, 122 topics + `B090` 5-item rotation), `Aptitude links` (`B092`, 16 rows), and `Core CS & tool links` (`B095–B100`).
-3. **CI / QA Gate:**
-   - Must execute inside `npm run test` / `npm run verify:plan-parity` with zero skipped assertions before Phase D/F sign-off.
+3. **Implemented Gate Status (Verified on `feat/phase-b`):**
+   - `npm run verify:plan-parity` and `src/plan/canonicalPlan.parity.test.ts` execute directly against `Plan, 2027.docx` with zero skipped assertions (`101 / 101` blocks, `600 / 600` ordered hyperlinks, `450` unique new DSA, `50` Aug timed re-solves, `17` weekly rows, `8` monthly rows, `122` recording prompts).
+   - `src/plan/planUiCoverage.test.tsx` renders `PlanPage` across all tabs and asserts `101 / 101` source block text parity + `600 / 600` ordered `(anchorText, url)` link parity in the rendered DOM.
    - Consistent long-session rule note: `[B]` Long Timer Session Safety Guard applies consistently when elapsed duration **exceeds 3 hours (`> 180` minutes)**.
 
 ---

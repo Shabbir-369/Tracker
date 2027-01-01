@@ -1,3 +1,5 @@
+import { mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
 
 const VIEWPORTS = [
@@ -6,10 +8,10 @@ const VIEWPORTS = [
   { name: 'desktop-1440', width: 1440, height: 900, mobile: false }
 ] as const;
 
-const SHOT_DIR =
-  '/home/shabbir/.gemini/antigravity/brain/b978d6a8-5679-49a0-908f-6eb2b9c1c67d/scratch';
+const SHOT_DIR = resolve(process.cwd(), 'test-results/screens');
+mkdirSync(SHOT_DIR, { recursive: true });
 
-test.describe('Phase B1/B2 Real Browser Foundation & Canonical Plan E2E', () => {
+test.describe('Phase B1–B3 Real Browser Verification, Plan Coverage & Non-Destructive Recovery', () => {
   for (const vp of VIEWPORTS) {
     test(`navigates all routes cleanly with zero overflow & console errors at ${vp.name}`, async ({
       page
@@ -32,9 +34,9 @@ test.describe('Phase B1/B2 Real Browser Foundation & Canonical Plan E2E', () => 
       await expect(page.getByRole('heading', { level: 1 })).toContainText('Hello,');
 
       if (vp.name === 'mobile-380') {
-        await page.screenshot({ path: `${SHOT_DIR}/b1-mobile-380-today-light.png` });
+        await page.screenshot({ path: `${SHOT_DIR}/b3-mobile-380-today-light.png` });
       } else if (vp.name === 'desktop-1440') {
-        await page.screenshot({ path: `${SHOT_DIR}/b1-desktop-1440-today-light.png` });
+        await page.screenshot({ path: `${SHOT_DIR}/b3-desktop-1440-today-light.png` });
       }
 
       const checkOverflow = async (label: string) => {
@@ -55,6 +57,9 @@ test.describe('Phase B1/B2 Real Browser Foundation & Canonical Plan E2E', () => 
       await expect(page.getByRole('heading', { name: 'DSA Roadmap Catalog' })).toBeVisible();
       await page.getByRole('button', { name: 'Show all 500' }).click();
       await expect(page.getByText('Showing 500 of 500 scheduled items in canonical order.')).toBeVisible();
+      if (vp.name === 'desktop-1440') {
+        await page.screenshot({ path: `${SHOT_DIR}/b3-desktop-1440-dsa-500-light.png` });
+      }
       await page.getByPlaceholder('Search by LC #, title, topic, or date...').fill('493');
       await expect(page.getByText('LC 493')).toBeVisible();
       await checkOverflow('dsa');
@@ -89,9 +94,6 @@ test.describe('Phase B1/B2 Real Browser Foundation & Canonical Plan E2E', () => 
       if (vp.mobile) {
         await page.getByRole('button', { name: 'More' }).click();
         await expect(page.getByRole('dialog', { name: 'More' })).toBeVisible();
-        if (vp.name === 'mobile-380') {
-          await page.screenshot({ path: `${SHOT_DIR}/b1-mobile-380-more-sheet.png` });
-        }
         await page.getByRole('button', { name: /Plan \(Jan/ }).click();
       } else {
         await page.getByRole('navigation', { name: 'Primary navigation' }).getByText('Plan').click();
@@ -100,13 +102,13 @@ test.describe('Phase B1/B2 Real Browser Foundation & Canonical Plan E2E', () => 
       await expect(page.getByText('Also part of the plan')).toBeVisible();
       await page.getByRole('tab', { name: 'Prep, Outreach & Skills' }).click();
       await expect(page.getByText('10 STAR stories:', { exact: false })).toBeVisible();
+      if (vp.name === 'desktop-1440') {
+        await page.screenshot({ path: `${SHOT_DIR}/b3-desktop-1440-plan-prep-light.png` });
+      }
       await page.getByRole('tab', { name: 'Weekly & Monthly' }).click();
       await expect(page.getByText('Week by week: January to April (Wk 1–17)')).toBeVisible();
       await page.getByRole('tab', { name: 'Source Discrepancies' }).click();
       await expect(page.getByText('DSA Total (495 vs 450 + 50)')).toBeVisible();
-      if (vp.name === 'desktop-1440') {
-        await page.screenshot({ path: `${SHOT_DIR}/b1-desktop-1440-plan-light.png` });
-      }
       await checkOverflow('plan');
 
       if (vp.mobile) {
@@ -129,9 +131,9 @@ test.describe('Phase B1/B2 Real Browser Foundation & Canonical Plan E2E', () => 
       await page.getByRole('main').getByRole('button', { name: 'Dark theme', exact: true }).click();
       await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
       if (vp.name === 'desktop-1440') {
-        await page.screenshot({ path: `${SHOT_DIR}/b1-desktop-1440-settings-dark.png` });
+        await page.screenshot({ path: `${SHOT_DIR}/b3-desktop-1440-settings-dark.png` });
       } else if (vp.name === 'mobile-380') {
-        await page.screenshot({ path: `${SHOT_DIR}/b1-mobile-380-settings-dark.png` });
+        await page.screenshot({ path: `${SHOT_DIR}/b3-mobile-380-settings-dark.png` });
       }
 
       await page.reload();
@@ -144,4 +146,46 @@ test.describe('Phase B1/B2 Real Browser Foundation & Canonical Plan E2E', () => 
       expect(failedRequests).toEqual([]);
     });
   }
+
+  test('displays non-destructive RecoveryScreen on corrupted storage, previews backup, restores with archive preserved', async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/settings');
+
+    // First save a valid backup JSON via Settings UI export / localStorage
+    await page.getByPlaceholder('Enter display name').fill('Backup Shabbir');
+    await page.getByRole('button', { name: 'Save profile' }).click();
+    await expect(page.getByText(/#2 · Update profile settings/)).toBeVisible();
+
+    const validBackupRaw = await page.evaluate(() => {
+      return window.localStorage.getItem('tracker_2027_account_v1_local-user')!;
+    });
+
+    // Inject broken JSON into localStorage and reload
+    await page.evaluate(() => {
+      window.localStorage.setItem('tracker_2027_account_v1_local-user', '{ "broken": true');
+    });
+    await page.reload();
+
+    await expect(page.getByRole('heading', { name: 'Local Data Recovery Needed' })).toBeVisible();
+    await page.getByLabel('Paste backup JSON').fill(validBackupRaw);
+    await page.getByRole('button', { name: 'Verify & preview backup' }).click();
+    await expect(page.getByText('Backup Verified — Confirm Replacement')).toBeVisible();
+    await expect(page.getByText('Backup Shabbir', { exact: true })).toBeVisible();
+    await page.screenshot({ path: `${SHOT_DIR}/b3-desktop-1440-recovery-preview.png` });
+
+    // Confirm replacement checkbox & restore
+    await page.getByLabel('I understand and confirm restoring this verified backup').check();
+    await page.getByRole('button', { name: 'Confirm & restore verified backup' }).click();
+
+    await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+    await expect(page.getByPlaceholder('Enter display name')).toHaveValue('Backup Shabbir');
+
+    // Verify original corrupted bytes remain safely archived in recovery record
+    const archivedJson = await page.evaluate(() => {
+      return window.localStorage.getItem('tracker_2027_recovery_archive_v1_local-user');
+    });
+    expect(archivedJson).toContain('{ \\"broken\\": true');
+  });
 });
