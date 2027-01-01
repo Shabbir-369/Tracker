@@ -7,10 +7,27 @@ import type {
   WorkLog
 } from '../models';
 import { COMMIT_ID_REGEX, SCHEMA_VERSION } from '../../data/bootstrap';
+import { isValidIstDateString } from '../date/istDate';
 
-const istDateRegex = /^\d{4}-\d{2}-\d{2}$/;
+const SNAPSHOT_ID_REGEX = /^s-[0-9]{6}-[a-zA-Z0-9_-]{4,64}$/;
 const yearMonthRegex = /^\d{4}-\d{2}$/;
 const problemIdRegex = /^lc-[0-9]+$/;
+
+const IstDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine(isValidIstDateString, { message: 'Invalid calendar date' });
+
+const YearMonthSchema = z
+  .string()
+  .regex(yearMonthRegex)
+  .refine(
+    (ym) => {
+      const m = Number(ym.slice(5, 7));
+      return m >= 1 && m <= 12;
+    },
+    { message: 'Invalid month in YYYY-MM' }
+  );
 
 export const WorkCategorySchema = z.enum([
   'dsa_new',
@@ -56,8 +73,8 @@ export const PlanOverridesSchema = z
   .object({
     calendarOverrides: z
       .object({
-        mayEndSemStart: z.string().regex(istDateRegex).optional(),
-        mayEndSemEnd: z.string().regex(istDateRegex).optional(),
+        mayEndSemStart: IstDateSchema.optional(),
+        mayEndSemEnd: IstDateSchema.optional(),
         moonstoneCapacityPct: z.number().min(10).max(100),
         sundayMaxCapacityPct: z.number().min(10).max(100),
         mstDailyCapMin: z.number().min(15).max(360),
@@ -65,7 +82,7 @@ export const PlanOverridesSchema = z
       })
       .strict(),
     blockedDates: z.record(
-      z.string().regex(istDateRegex),
+      IstDateSchema,
       z
         .object({
           reason: z.string().min(1).max(120),
@@ -101,6 +118,7 @@ export const DailyTaskIntentSchema = z
     isCustom: z.boolean(),
     order: z.number().int().min(0).max(1000),
     allocationOrigin: AllocationOriginSchema,
+    dependsOnRefs: z.array(z.string().min(1).max(128)).max(20).optional(),
     skippedAtMs: z.number().positive().optional(),
     skipReason: z.string().max(200).optional(),
     notes: z.string().max(1000).optional(),
@@ -114,7 +132,7 @@ export const WorkLogSchema = z
   .object({
     id: z.string().min(1).max(128),
     kind: WorkCategorySchema,
-    date: z.string().regex(istDateRegex),
+    date: IstDateSchema,
     durationMin: z.number().min(0).max(1440),
     units: z.number().min(0).max(500),
     status: z.enum(['active', 'reverted']),
@@ -139,7 +157,7 @@ export const DsaProblemMetaSchema = z
     notes: z.string().max(4000).optional(),
     mistakes: z.string().max(2000).optional(),
     personalTag: z.enum(['none', 'revisit', 'hard', 'star']).optional(),
-    nextReviewDate: z.string().regex(istDateRegex).optional(),
+    nextReviewDate: IstDateSchema.optional(),
     cachedStatusFromLogs: z
       .enum(['not_touched', 'attempted', 'solved_hint', 'solved', 'revisit'])
       .optional(),
@@ -173,15 +191,15 @@ export const ApplicationRecordSchema = z
     jobUrl: z.string().max(500).optional(),
     stage: ApplicationStageSchema,
     replyReceived: z.boolean(),
-    appliedAtDate: z.string().regex(istDateRegex).optional(),
-    deadlineDate: z.string().regex(istDateRegex).optional(),
-    followUpDate: z.string().regex(istDateRegex).optional(),
-    replyReceivedAt: z.string().regex(istDateRegex).optional(),
-    assessmentAt: z.string().regex(istDateRegex).optional(),
-    interviewAt: z.string().regex(istDateRegex).optional(),
-    offerAt: z.string().regex(istDateRegex).optional(),
-    rejectedAt: z.string().regex(istDateRegex).optional(),
-    withdrawnAt: z.string().regex(istDateRegex).optional(),
+    appliedAtDate: IstDateSchema.optional(),
+    deadlineDate: IstDateSchema.optional(),
+    followUpDate: IstDateSchema.optional(),
+    replyReceivedAt: IstDateSchema.optional(),
+    assessmentAt: IstDateSchema.optional(),
+    interviewAt: IstDateSchema.optional(),
+    offerAt: IstDateSchema.optional(),
+    rejectedAt: IstDateSchema.optional(),
+    withdrawnAt: IstDateSchema.optional(),
     source: z.string().max(120).optional(),
     stipendOrCtc: z.string().max(80).optional(),
     batchEligibility: z.string().max(80).optional(),
@@ -258,13 +276,10 @@ export const AccountMutableStateSchema = z
     profile: ProfileSettingsSchema,
     planOverrides: PlanOverridesSchema,
     daily: z.record(
-      z.string().regex(istDateRegex),
+      IstDateSchema,
       z.object({ tasks: z.record(z.string(), DailyTaskIntentSchema) }).strict()
     ),
-    logsByMonth: z.record(
-      z.string().regex(yearMonthRegex),
-      z.record(z.string(), WorkLogSchema)
-    ),
+    logsByMonth: z.record(YearMonthSchema, z.record(z.string(), WorkLogSchema)),
     dsaProblems: z.record(z.string().regex(problemIdRegex), DsaProblemMetaSchema),
     applications: z.record(z.string(), ApplicationRecordSchema),
     timer: TimerRecordSchema
@@ -273,7 +288,7 @@ export const AccountMutableStateSchema = z
 
 export const SnapshotEntrySchema = z
   .object({
-    id: z.string().min(1).max(128),
+    id: z.string().regex(SNAPSHOT_ID_REGEX),
     createdAtMs: z.number().positive(),
     commitId: z.string().regex(COMMIT_ID_REGEX),
     schemaVersion: z.number().int().min(1),
@@ -292,7 +307,7 @@ export const AccountMetaSchema = z
 
 export const AccountStateSchema = AccountMutableStateSchema.extend({
   commits: z.record(z.string().regex(COMMIT_ID_REGEX), CommitEntrySchema),
-  snapshots: z.record(z.string(), SnapshotEntrySchema),
+  snapshots: z.record(z.string().regex(SNAPSHOT_ID_REGEX), SnapshotEntrySchema),
   meta: AccountMetaSchema
 }).strict();
 
@@ -310,8 +325,14 @@ export type StorageInspectionResult =
       rawString: string;
     };
 
+function extractSeqPrefix(id: string): number {
+  const m = /^[cs]-(\d{6})-/.exec(id);
+  return m ? Number(m[1]) : -1;
+}
+
 /**
- * Verify structural schema and causal commit history integrity of raw stored JSON.
+ * Exhaustively validate structural schema, causal commit graph, snapshots,
+ * terminal meta alignment, and cross-record references. Never auto-repairs.
  */
 export function inspectStoredAccountRaw(rawString: string | null): StorageInspectionResult {
   if (rawString === null) {
@@ -344,6 +365,20 @@ export function inspectStoredAccountRaw(rawString: string | null): StorageInspec
   }
 
   const account = parsed.data as AccountState;
+  const commitEntries = Object.entries(account.commits);
+  const expectedCount = account.meta.commitCount;
+
+  // 1. Exact commit count match
+  if (commitEntries.length !== expectedCount) {
+    return {
+      status: 'corrupted',
+      errorType: 'inconsistent_history',
+      reason: `Commit count (${commitEntries.length}) disagrees with meta.commitCount (${expectedCount})`,
+      rawString
+    };
+  }
+
+  // 2. Check terminal commit and terminal mutationId alignment
   const lastCommit = account.commits[account.meta.lastCommitId];
   if (!lastCommit) {
     return {
@@ -353,44 +388,187 @@ export function inspectStoredAccountRaw(rawString: string | null): StorageInspec
       rawString
     };
   }
-
-  if (lastCommit.seq !== account.meta.commitCount) {
+  if (lastCommit.seq !== expectedCount) {
     return {
       status: 'corrupted',
       errorType: 'inconsistent_history',
-      reason: `Commit seq (${lastCommit.seq}) disagrees with meta.commitCount (${account.meta.commitCount})`,
+      reason: `Latest commit "${lastCommit.id}" has seq=${lastCommit.seq}, expected ${expectedCount}`,
+      rawString
+    };
+  }
+  if (lastCommit.mutationId !== account.meta.lastMutationId) {
+    return {
+      status: 'corrupted',
+      errorType: 'inconsistent_history',
+      reason: `meta.lastMutationId "${account.meta.lastMutationId}" does not match latest commit mutationId "${lastCommit.mutationId}"`,
       rawString
     };
   }
 
-  // Verify every non-genesis commit references an existing ancestor & logs month matches date prefix
-  for (const [key, commit] of Object.entries(account.commits)) {
+  // 3. Unique contiguous sequences 1..N, ID-prefix agreement, unique mutationIds, parent seq - 1
+  const commitsBySeq = new Map<number, CommitEntry>();
+  const seenMutationIds = new Set<string>();
+
+  for (const [key, commit] of commitEntries) {
     if (commit.id !== key) {
       return {
         status: 'corrupted',
         errorType: 'inconsistent_history',
-        reason: `Commit key "${key}" disagrees with commit.id "${commit.id}"`,
+        reason: `Commit map key "${key}" disagrees with embedded commit.id "${commit.id}"`,
         rawString
       };
     }
-    if (commit.seq === 1 && commit.baseCommitId !== 'GENESIS') {
+
+    const prefixSeq = extractSeqPrefix(commit.id);
+    if (prefixSeq !== commit.seq) {
       return {
         status: 'corrupted',
         errorType: 'inconsistent_history',
-        reason: `Bootstrap commit seq=1 must point to GENESIS, got "${commit.baseCommitId}"`,
+        reason: `Commit ID "${commit.id}" prefix sequence (${prefixSeq}) disagrees with commit.seq (${commit.seq})`,
         rawString
       };
     }
-    if (commit.seq > 1 && !account.commits[commit.baseCommitId]) {
+
+    if (commitsBySeq.has(commit.seq)) {
       return {
         status: 'corrupted',
-        errorType: 'missing_commit_ref',
-        reason: `Commit "${commit.id}" references missing baseCommitId "${commit.baseCommitId}"`,
+        errorType: 'inconsistent_history',
+        reason: `Duplicate commit sequence number seq=${commit.seq}`,
+        rawString
+      };
+    }
+    commitsBySeq.set(commit.seq, commit);
+
+    if (seenMutationIds.has(commit.mutationId)) {
+      return {
+        status: 'corrupted',
+        errorType: 'inconsistent_history',
+        reason: `Duplicate commit mutationId "${commit.mutationId}" across history`,
+        rawString
+      };
+    }
+    seenMutationIds.add(commit.mutationId);
+
+    if (commit.seq === 1) {
+      if (commit.baseCommitId !== 'GENESIS') {
+        return {
+          status: 'corrupted',
+          errorType: 'inconsistent_history',
+          reason: `Bootstrap commit seq=1 must reference GENESIS, got "${commit.baseCommitId}"`,
+          rawString
+        };
+      }
+    } else {
+      const parent = account.commits[commit.baseCommitId];
+      if (!parent) {
+        return {
+          status: 'corrupted',
+          errorType: 'missing_commit_ref',
+          reason: `Commit "${commit.id}" references missing ancestor "${commit.baseCommitId}"`,
+          rawString
+        };
+      }
+      if (parent.seq !== commit.seq - 1) {
+        return {
+          status: 'corrupted',
+          errorType: 'inconsistent_history',
+          reason: `Commit "${commit.id}" (seq=${commit.seq}) points to parent "${parent.id}" with incorrect seq=${parent.seq}`,
+          rawString
+        };
+      }
+    }
+  }
+
+  for (let seq = 1; seq <= expectedCount; seq++) {
+    if (!commitsBySeq.has(seq)) {
+      return {
+        status: 'corrupted',
+        errorType: 'inconsistent_history',
+        reason: `Commit sequence gap: missing seq=${seq} in 1..${expectedCount}`,
         rawString
       };
     }
   }
 
+  // 4. Walk linear chain backward from meta.lastCommitId to GENESIS to detect cycles/disconnected subgraphs
+  const visitedIds = new Set<string>();
+  let cursor: CommitEntry | undefined = lastCommit;
+  while (cursor) {
+    if (visitedIds.has(cursor.id)) {
+      return {
+        status: 'corrupted',
+        errorType: 'inconsistent_history',
+        reason: `Cycle detected in commit ancestry at "${cursor.id}"`,
+        rawString
+      };
+    }
+    visitedIds.add(cursor.id);
+    if (cursor.baseCommitId === 'GENESIS') break;
+    cursor = account.commits[cursor.baseCommitId];
+  }
+  if (visitedIds.size !== expectedCount) {
+    return {
+      status: 'corrupted',
+      errorType: 'inconsistent_history',
+      reason: `Disconnected commit history: reachable chain has ${visitedIds.size} commits, expected ${expectedCount}`,
+      rawString
+    };
+  }
+
+  // 5. Snapshots consistency (map key === id, valid commit ref, seq match, schemaVersion match)
+  for (const [snapKey, snap] of Object.entries(account.snapshots)) {
+    if (snap.id !== snapKey) {
+      return {
+        status: 'corrupted',
+        errorType: 'inconsistent_history',
+        reason: `Snapshot key "${snapKey}" disagrees with snapshot.id "${snap.id}"`,
+        rawString
+      };
+    }
+    const targetCommit = account.commits[snap.commitId];
+    if (!targetCommit) {
+      return {
+        status: 'corrupted',
+        errorType: 'inconsistent_history',
+        reason: `Orphaned snapshot "${snap.id}" references missing commit "${snap.commitId}"`,
+        rawString
+      };
+    }
+    if (extractSeqPrefix(snap.id) !== targetCommit.seq) {
+      return {
+        status: 'corrupted',
+        errorType: 'inconsistent_history',
+        reason: `Snapshot "${snap.id}" prefix sequence disagrees with commit seq=${targetCommit.seq}`,
+        rawString
+      };
+    }
+    if (snap.schemaVersion !== account.meta.schemaVersion) {
+      return {
+        status: 'corrupted',
+        errorType: 'inconsistent_history',
+        reason: `Snapshot "${snap.id}" schemaVersion (${snap.schemaVersion}) disagrees with meta.schemaVersion (${account.meta.schemaVersion})`,
+        rawString
+      };
+    }
+  }
+
+  // 6. Cross-record checks on daily tasks, WorkLogs & reverted refs
+  const taskIndex = new Map<string, DailyTaskIntent>();
+  for (const [dateKey, dayObj] of Object.entries(account.daily)) {
+    for (const [taskKey, task] of Object.entries(dayObj.tasks)) {
+      if (task.id !== taskKey) {
+        return {
+          status: 'corrupted',
+          errorType: 'invalid_schema',
+          reason: `Daily task key "${dateKey}/${taskKey}" disagrees with task.id "${task.id}"`,
+          rawString
+        };
+      }
+      taskIndex.set(task.id, task);
+    }
+  }
+
+  const seenLogMutations = new Set<string>();
   for (const [ym, logs] of Object.entries(account.logsByMonth)) {
     for (const [lid, log] of Object.entries(logs)) {
       if (log.id !== lid || !log.date.startsWith(ym)) {
@@ -401,6 +579,57 @@ export function inspectStoredAccountRaw(rawString: string | null): StorageInspec
           rawString
         };
       }
+      if (seenLogMutations.has(log.clientMutationId)) {
+        return {
+          status: 'corrupted',
+          errorType: 'inconsistent_history',
+          reason: `Duplicate WorkLog clientMutationId "${log.clientMutationId}"`,
+          rawString
+        };
+      }
+      seenLogMutations.add(log.clientMutationId);
+
+      if (log.status === 'reverted') {
+        if (!log.revertedByCommitId || !account.commits[log.revertedByCommitId]) {
+          return {
+            status: 'corrupted',
+            errorType: 'missing_commit_ref',
+            reason: `Reverted WorkLog "${lid}" references missing commit "${log.revertedByCommitId ?? ''}"`,
+            rawString
+          };
+        }
+      }
+
+      if (log.taskId) {
+        const linkedTask = taskIndex.get(log.taskId);
+        if (!linkedTask) {
+          return {
+            status: 'corrupted',
+            errorType: 'invalid_schema',
+            reason: `Orphaned WorkLog "${lid}": linked taskId "${log.taskId}" does not exist in daily/`,
+            rawString
+          };
+        }
+        if (linkedTask.category !== log.kind) {
+          return {
+            status: 'corrupted',
+            errorType: 'invalid_schema',
+            reason: `Inconsistent WorkLog "${lid}" kind "${log.kind}" vs task "${linkedTask.id}" category "${linkedTask.category}"`,
+            rawString
+          };
+        }
+      }
+    }
+  }
+
+  for (const [appKey, app] of Object.entries(account.applications)) {
+    if (app.id !== appKey) {
+      return {
+        status: 'corrupted',
+        errorType: 'invalid_schema',
+        reason: `Application key "${appKey}" disagrees with app.id "${app.id}"`,
+        rawString
+      };
     }
   }
 
@@ -424,9 +653,19 @@ export function createVersionedBackupJson(account: AccountState, nowMs = Date.no
   return JSON.stringify(envelope, null, 2);
 }
 
+export interface ValidatedBackupPreview {
+  commitCount: number;
+  activeLogs: number;
+  profileName: string;
+  passingYear: number;
+  lastCommitId: string;
+}
+
 export function validateBackupJson(
   rawText: string
-): { ok: true; account: AccountState; summary: { commitCount: number; activeLogs: number } } | { ok: false; error: string } {
+):
+  | { ok: true; account: AccountState; summary: ValidatedBackupPreview }
+  | { ok: false; error: string } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawText);
@@ -434,7 +673,6 @@ export function validateBackupJson(
     return { ok: false, error: 'Backup file is not valid JSON.' };
   }
 
-  // Accept either wrapped BackupEnvelope or bare AccountState JSON
   let candidateRaw: string;
   if (
     typeof parsed === 'object' &&
@@ -465,7 +703,10 @@ export function validateBackupJson(
     account: inspection.account,
     summary: {
       commitCount: inspection.account.meta.commitCount,
-      activeLogs
+      activeLogs,
+      profileName: inspection.account.profile.name,
+      passingYear: inspection.account.profile.passingYear,
+      lastCommitId: inspection.account.meta.lastCommitId
     }
   };
 }

@@ -1,6 +1,8 @@
 import type { AccountState } from '../domain/models';
 import {
   CorruptedLocalStorageError,
+  type BackupRestorePreview,
+  type PreservedRecoveryRecord,
   type StorageAdapter,
   type StorageCommitRequest
 } from './StorageAdapter';
@@ -13,14 +15,51 @@ import {
 } from '../domain/validation/schemas';
 
 const STORAGE_PREFIX = 'tracker_2027_account_v1_';
+const RECOVERY_PREFIX = 'tracker_2027_recovery_archive_v1_';
 export const RESET_CONFIRMATION_PHRASE = 'RESET MY DATA';
 
 function storageKey(uid: string): string {
   return `${STORAGE_PREFIX}${uid}`;
 }
 
+function recoveryKey(uid: string): string {
+  return `${RECOVERY_PREFIX}${uid}`;
+}
+
 export class LocalFallbackAdapter implements StorageAdapter {
   readonly mode = 'local' as const;
+
+  getPreservedRecoveryRecords(uid: string): PreservedRecoveryRecord[] {
+    const raw = window.localStorage.getItem(recoveryKey(uid));
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as PreservedRecoveryRecord[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private archiveRawBytes(
+    uid: string,
+    rawString: string,
+    errorType: string,
+    reason: string
+  ): void {
+    const existing = this.getPreservedRecoveryRecords(uid);
+    // Avoid duplicating exact same preserved payload if already archived back-to-back
+    if (existing.some((item) => item.rawString === rawString)) {
+      return;
+    }
+    const nextRecord: PreservedRecoveryRecord = {
+      id: `rec-${Date.now()}-${existing.length + 1}`,
+      capturedAtMs: Date.now(),
+      errorType,
+      reason,
+      rawString
+    };
+    window.localStorage.setItem(recoveryKey(uid), JSON.stringify([...existing, nextRecord]));
+  }
 
   async loadOrProvisionAccount(uid: string): Promise<AccountState> {
     const raw = window.localStorage.getItem(storageKey(uid));
@@ -33,7 +72,8 @@ export class LocalFallbackAdapter implements StorageAdapter {
     }
 
     if (inspection.status === 'corrupted') {
-      // Preserve untouched raw bytes in localStorage and fail loudly for recovery UI
+      // Preserve untouched raw bytes in original key AND archive copy safely
+      this.archiveRawBytes(uid, inspection.rawString, inspection.errorType, inspection.reason);
       throw new CorruptedLocalStorageError(
         inspection.errorType,
         inspection.reason,
@@ -62,12 +102,21 @@ export class LocalFallbackAdapter implements StorageAdapter {
         ? inspection.account
         : createInitialAccountState(Date.now(), 'local-web');
 
-    // Idempotent retry protection: identical mutationId already committed -> return confirmed state
+    // Idempotent retry vs conflicting payload detection on identical mutationId
     const existingWithMutation = Object.values(current.commits).find(
       (c) => c.mutationId === commit.mutationId
     );
-    if (existingWithMutation || current.meta.lastMutationId === commit.mutationId) {
-      return current;
+    if (existingWithMutation) {
+      const sameIntent =
+        existingWithMutation.actionType === commit.actionType &&
+        existingWithMutation.summary === commit.summary &&
+        JSON.stringify(existingWithMutation.changedPaths) === JSON.stringify(commit.changedPaths);
+      if (sameIntent) {
+        return current;
+      }
+      throw new Error(
+        `Conflicting mutationId "${commit.mutationId}": already committed with different operation/payload`
+      );
     }
 
     // Append-only and causal sequence enforcement matching planned Firebase rules
@@ -94,6 +143,11 @@ export class LocalFallbackAdapter implements StorageAdapter {
           `Snapshot consistency error: snapshot.commitId="${snapshot.commitId}" !== commit.id="${commit.id}"`
         );
       }
+      if (snapshot.schemaVersion !== current.meta.schemaVersion) {
+        throw new Error(
+          `Snapshot schemaVersion (${snapshot.schemaVersion}) disagrees with meta.schemaVersion (${current.meta.schemaVersion})`
+        );
+      }
     }
 
     const updated: AccountState = {
@@ -116,16 +170,20 @@ export class LocalFallbackAdapter implements StorageAdapter {
       }
     };
 
-    const validated = AccountStateSchema.safeParse(updated);
-    if (!validated.success) {
-      const issue = validated.error.issues[0];
+    const validated = inspectStoredAccountRaw(JSON.stringify(updated));
+    if (validated.status !== 'valid') {
       throw new Error(
-        `Mutation validation failed at ${issue?.path.join('.') || 'root'}: ${issue?.message ?? 'invalid payload'}`
+        validated.status === 'corrupted' ? validated.reason : 'Mutation produced empty account'
       );
     }
 
-    window.localStorage.setItem(storageKey(uid), JSON.stringify(validated.data));
-    return validated.data as AccountState;
+    const strictParsed = AccountStateSchema.safeParse(validated.account);
+    if (!strictParsed.success) {
+      throw new Error('Mutation failed strict AccountState validation');
+    }
+
+    window.localStorage.setItem(storageKey(uid), JSON.stringify(strictParsed.data));
+    return strictParsed.data as AccountState;
   }
 
   async exportAccountJson(uid: string): Promise<string> {
@@ -137,11 +195,53 @@ export class LocalFallbackAdapter implements StorageAdapter {
     return window.localStorage.getItem(storageKey(uid));
   }
 
-  async recoverFromBackupJson(uid: string, rawBackupJson: string): Promise<AccountState> {
+  previewBackupRestoration(uid: string, rawBackupJson: string): BackupRestorePreview {
     const validated = validateBackupJson(rawBackupJson);
     if (!validated.ok) {
       throw new Error(validated.error);
     }
+    const existingRaw = window.localStorage.getItem(storageKey(uid));
+    const existingCheck = inspectStoredAccountRaw(existingRaw);
+
+    let replacingDescription = 'No prior local storage data.';
+    if (existingCheck.status === 'valid') {
+      replacingDescription = `Valid existing account (${existingCheck.account.meta.commitCount} commits, lastCommitId ${existingCheck.account.meta.lastCommitId})`;
+    } else if (existingCheck.status === 'corrupted') {
+      replacingDescription = `Corrupted local data (${existingCheck.errorType}: ${existingCheck.reason})`;
+    }
+
+    return {
+      incoming: validated.summary,
+      replacingDescription,
+      willArchiveExistingBytes: existingRaw !== null
+    };
+  }
+
+  async recoverFromBackupJson(
+    uid: string,
+    rawBackupJson: string,
+    confirmed: boolean
+  ): Promise<AccountState> {
+    if (!confirmed) {
+      throw new Error('Explicit user confirmation is required before replacing local data.');
+    }
+
+    const validated = validateBackupJson(rawBackupJson);
+    if (!validated.ok) {
+      throw new Error(validated.error);
+    }
+
+    const existingRaw = window.localStorage.getItem(storageKey(uid));
+    if (existingRaw !== null) {
+      const check = inspectStoredAccountRaw(existingRaw);
+      const errType = check.status === 'corrupted' ? check.errorType : 'replaced_by_backup';
+      const errReason =
+        check.status === 'corrupted'
+          ? check.reason
+          : 'Preserved prior account before confirmed backup restore';
+      this.archiveRawBytes(uid, existingRaw, errType, errReason);
+    }
+
     window.localStorage.setItem(storageKey(uid), JSON.stringify(validated.account));
     return validated.account;
   }
@@ -149,6 +249,15 @@ export class LocalFallbackAdapter implements StorageAdapter {
   async confirmResetAccount(uid: string, confirmationPhrase: string): Promise<AccountState> {
     if (confirmationPhrase.trim() !== RESET_CONFIRMATION_PHRASE) {
       throw new Error(`Confirmation must match "${RESET_CONFIRMATION_PHRASE}"`);
+    }
+    const existingRaw = window.localStorage.getItem(storageKey(uid));
+    if (existingRaw !== null) {
+      this.archiveRawBytes(
+        uid,
+        existingRaw,
+        'reset_archived',
+        'Preserved before user-confirmed destructive reset'
+      );
     }
     const fresh = createInitialAccountState(Date.now(), 'local-web');
     window.localStorage.setItem(storageKey(uid), JSON.stringify(fresh));

@@ -19,14 +19,29 @@ export function todayIst(nowMs = Date.now()): string {
   return toIstDateString(nowMs);
 }
 
-function parseIsoUtcNoon(dateStr: string): Date {
+/** Check that YYYY-MM-DD represents a real Gregorian calendar date (rejects Feb 29 2027, Apr 31, month 13, etc.). */
+export function isValidIstDateString(dateStr: string): boolean {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
-  if (!m) {
-    throw new Error(`Invalid IST date string: "${dateStr}"`);
-  }
+  if (!m) return false;
   const y = Number(m[1]);
-  const mo = Number(m[2]) - 1;
+  const mo = Number(m[2]);
   const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, mo - 1, d, 12, 0, 0));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === mo - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+function parseIsoUtcNoon(dateStr: string): Date {
+  if (!isValidIstDateString(dateStr)) {
+    throw new Error(`Invalid IST calendar date: "${dateStr}"`);
+  }
+  const y = Number(dateStr.slice(0, 4));
+  const mo = Number(dateStr.slice(5, 7)) - 1;
+  const d = Number(dateStr.slice(8, 10));
   return new Date(Date.UTC(y, mo, d, 12, 0, 0));
 }
 

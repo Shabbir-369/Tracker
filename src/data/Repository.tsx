@@ -6,7 +6,12 @@ import type {
   SaveStatus,
   ThemeMode
 } from '../domain/models';
-import { CorruptedLocalStorageError, type StorageAdapter } from './StorageAdapter';
+import {
+  CorruptedLocalStorageError,
+  type BackupRestorePreview,
+  type PreservedRecoveryRecord,
+  type StorageAdapter
+} from './StorageAdapter';
 import { LocalFallbackAdapter } from './LocalFallbackAdapter';
 import { formatCommitId, formatSnapshotId, resolveDisplayName, SCHEMA_VERSION } from './bootstrap';
 
@@ -53,7 +58,9 @@ interface TrackerContextValue {
   setTheme: (theme: ThemeMode) => Promise<void>;
   exportBackup: () => Promise<string>;
   exportRawCorruptedData: () => string | null;
-  recoverFromBackup: (rawBackupJson: string) => Promise<void>;
+  getPreservedRecoveryRecords: () => PreservedRecoveryRecord[];
+  previewBackupRestoration: (rawBackupJson: string) => BackupRestorePreview;
+  recoverFromBackup: (rawBackupJson: string, confirmed: boolean) => Promise<void>;
   confirmResetCorrupted: (confirmationPhrase: string) => Promise<void>;
   retryLoad: () => Promise<void>;
 }
@@ -282,9 +289,20 @@ export const TrackerProvider: React.FC<TrackerProviderProps> = ({
     return adapter.exportRawData(uid);
   }, [adapter, uid]);
 
+  const getPreservedRecoveryRecords = useCallback(() => {
+    return adapter.getPreservedRecoveryRecords(uid);
+  }, [adapter, uid]);
+
+  const previewBackupRestoration = useCallback(
+    (rawBackupJson: string) => {
+      return adapter.previewBackupRestoration(uid, rawBackupJson);
+    },
+    [adapter, uid]
+  );
+
   const recoverFromBackup = useCallback(
-    async (rawBackupJson: string) => {
-      const recovered = await adapter.recoverFromBackupJson(uid, rawBackupJson);
+    async (rawBackupJson: string, confirmed: boolean) => {
+      const recovered = await adapter.recoverFromBackupJson(uid, rawBackupJson, confirmed);
       latestAccountRef.current = recovered;
       setAccount(recovered);
       setCorruptedRecovery(null);
@@ -326,6 +344,8 @@ export const TrackerProvider: React.FC<TrackerProviderProps> = ({
     setTheme,
     exportBackup,
     exportRawCorruptedData,
+    getPreservedRecoveryRecords,
+    previewBackupRestoration,
     recoverFromBackup,
     confirmResetCorrupted,
     retryLoad: loadAccount

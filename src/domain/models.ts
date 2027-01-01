@@ -75,6 +75,7 @@ export interface DailyTaskIntent {
   isCustom: boolean;
   order: number;
   allocationOrigin: AllocationOrigin;
+  dependsOnRefs?: string[];
   skippedAtMs?: number;
   skipReason?: string;
   notes?: string;

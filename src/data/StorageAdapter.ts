@@ -1,4 +1,5 @@
 import type { AccountState, CommitEntry, SnapshotEntry } from '../domain/models';
+import type { ValidatedBackupPreview } from '../domain/validation/schemas';
 
 export class CorruptedLocalStorageError extends Error {
   readonly errorType:
@@ -24,6 +25,20 @@ export class CorruptedLocalStorageError extends Error {
   }
 }
 
+export interface PreservedRecoveryRecord {
+  id: string;
+  capturedAtMs: number;
+  errorType: string;
+  reason: string;
+  rawString: string;
+}
+
+export interface BackupRestorePreview {
+  incoming: ValidatedBackupPreview;
+  replacingDescription: string;
+  willArchiveExistingBytes: boolean;
+}
+
 export interface StorageCommitRequest {
   nextState: AccountState;
   commit: CommitEntry;
@@ -36,6 +51,12 @@ export interface StorageAdapter {
   commitMutation(uid: string, request: StorageCommitRequest): Promise<AccountState>;
   exportAccountJson(uid: string): Promise<string>;
   exportRawData(uid: string): string | null;
-  recoverFromBackupJson(uid: string, rawBackupJson: string): Promise<AccountState>;
+  getPreservedRecoveryRecords(uid: string): PreservedRecoveryRecord[];
+  previewBackupRestoration(uid: string, rawBackupJson: string): BackupRestorePreview;
+  recoverFromBackupJson(
+    uid: string,
+    rawBackupJson: string,
+    confirmed: boolean
+  ): Promise<AccountState>;
   confirmResetAccount(uid: string, confirmationPhrase: string): Promise<AccountState>;
 }

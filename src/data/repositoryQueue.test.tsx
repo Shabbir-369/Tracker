@@ -45,7 +45,9 @@ describe('Part 1.2: Serialised Repository Mutation Queue & Failure Recovery', ()
       loadOrProvisionAccount: (uid) => inner.loadOrProvisionAccount(uid),
       exportAccountJson: (uid) => inner.exportAccountJson(uid),
       exportRawData: (uid) => inner.exportRawData(uid),
-      recoverFromBackupJson: (uid, raw) => inner.recoverFromBackupJson(uid, raw),
+      getPreservedRecoveryRecords: (uid) => inner.getPreservedRecoveryRecords(uid),
+      previewBackupRestoration: (uid, raw) => inner.previewBackupRestoration(uid, raw),
+      recoverFromBackupJson: (uid, raw, c) => inner.recoverFromBackupJson(uid, raw, c),
       confirmResetAccount: (uid, c) => inner.confirmResetAccount(uid, c),
       async commitMutation(uid, req) {
         const g = deferred<AccountState>();
@@ -122,7 +124,9 @@ describe('Part 1.2: Serialised Repository Mutation Queue & Failure Recovery', ()
       loadOrProvisionAccount: (uid) => inner.loadOrProvisionAccount(uid),
       exportAccountJson: (uid) => inner.exportAccountJson(uid),
       exportRawData: (uid) => inner.exportRawData(uid),
-      recoverFromBackupJson: (uid, raw) => inner.recoverFromBackupJson(uid, raw),
+      getPreservedRecoveryRecords: (uid) => inner.getPreservedRecoveryRecords(uid),
+      previewBackupRestoration: (uid, raw) => inner.previewBackupRestoration(uid, raw),
+      recoverFromBackupJson: (uid, raw, c) => inner.recoverFromBackupJson(uid, raw, c),
       confirmResetAccount: (uid, c) => inner.confirmResetAccount(uid, c),
       async commitMutation(uid, req: StorageCommitRequest) {
         if (shouldFail) {
@@ -204,5 +208,61 @@ describe('Part 1.2: Serialised Repository Mutation Queue & Failure Recovery', ()
       expect(screen.getByRole('heading', { name: 'Local Data Recovery Needed' })).toBeVisible();
     });
     expect(window.localStorage.getItem('tracker_2027_account_v1_local-user')).toBe('{corrupt-json');
+  });
+
+  it('handles reload while a pending mutation has not flushed vs after flush without corrupting history', async () => {
+    const inner = new LocalFallbackAdapter();
+    const writeGate = deferred<AccountState>();
+
+    const holdingAdapter: StorageAdapter = {
+      mode: 'local',
+      loadOrProvisionAccount: (uid) => inner.loadOrProvisionAccount(uid),
+      exportAccountJson: (uid) => inner.exportAccountJson(uid),
+      exportRawData: (uid) => inner.exportRawData(uid),
+      getPreservedRecoveryRecords: (uid) => inner.getPreservedRecoveryRecords(uid),
+      previewBackupRestoration: (uid, raw) => inner.previewBackupRestoration(uid, raw),
+      recoverFromBackupJson: (uid, raw, c) => inner.recoverFromBackupJson(uid, raw, c),
+      confirmResetAccount: (uid, c) => inner.confirmResetAccount(uid, c),
+      async commitMutation(uid, req) {
+        // Hold before flushing to disk (simulating refresh/abort mid-flight before disk commit)
+        await writeGate.promise;
+        return inner.commitMutation(uid, req);
+      }
+    };
+
+    let ctx!: ReturnType<typeof useTracker>;
+    const view = render(
+      <TrackerProvider adapter={holdingAdapter} uid="reload-midflight">
+        <Harness onReady={(c) => { ctx = c; }} />
+      </TrackerProvider>
+    );
+
+    await waitFor(() => expect(screen.getByTestId('commits')).toHaveTextContent('1'));
+
+    let inFlightPromise!: Promise<void>;
+    act(() => {
+      inFlightPromise = ctx.updateProfile({ name: 'In-Flight User' });
+    });
+
+    await waitFor(() => expect(screen.getByTestId('save-status')).toHaveTextContent('saving'));
+    // Unmount immediately (simulated browser refresh before adapter flushes!)
+    view.unmount();
+
+    // Persisted storage before flush must remain clean & uncorrupted at seq=1
+    const preFlush = await inner.loadOrProvisionAccount('reload-midflight');
+    expect(preFlush.meta.commitCount).toBe(1);
+    expect(preFlush.profile.name).toBe('');
+
+    // Now allow the flush to finish and remount fresh Provider
+    writeGate.resolve({} as AccountState);
+    await inFlightPromise;
+
+    render(
+      <TrackerProvider adapter={inner} uid="reload-midflight">
+        <Harness onReady={() => {}} />
+      </TrackerProvider>
+    );
+    await waitFor(() => expect(screen.getByTestId('commits')).toHaveTextContent('2'));
+    expect(screen.getByTestId('name')).toHaveTextContent('In-Flight User');
   });
 });
