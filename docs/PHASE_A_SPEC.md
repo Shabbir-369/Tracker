@@ -1,254 +1,206 @@
-# Tracker — Phase A Architecture, Product & Database Specification
+# Tracker — Phase A Architecture, Product & Database Specification (Revised)
 
 > **Scope:** Complete blueprint for the from-scratch rebuild of **Tracker** anchored on `Plan, 2027.docx` (Jan 1 – Aug 31, 2027; `Asia/Kolkata`).
-> **Phase Status:** Phase A deliverable for user review. Zero application implementation, dependency installation, or deployment has been started.
+> **Phase Status:** Revised Phase A specification for explicit user approval. Zero dependencies installed, zero application code written, no Firebase project created, and nothing deployed.
 
 ---
 
 ## 1. Security Clarification & Environment Prerequisite Ledger
 
-1. **Unresolved Historical Secret-Scanning Alerts (Must Remain Documented):**
-   - Pre-rebuild Git history (preserved intentionally on `main` and tagged `pre-rebuild-2027-01-01`) triggered GitHub secret-scanning alerts for Google API keys in historical versions of `public/firebase-config.js` and `dsa-tracker/index.html`.
-   - Those alerts remain **unresolved verification items** until the user rotates/restricts those keys or closes the alerts in Google Cloud / GitHub Security. We do not rewrite Git history and never claim no Google API keys were exposed.
-2. **Legacy Firebase Isolation Rule:**
-   - The legacy Firebase project **`tracker-83156`** is untouched and will **never** be referenced, queried, mutated, or reused by the rebuilt application.
-3. **New Firebase Setup (Phase B Prerequisite):**
-   - When ready to connect cloud persistence in Phase B, we will guide the user to create a **brand-new Firebase project** (Google Sign-In enabled + Realtime Database in locked mode) and supply its public Web SDK config via `.env.local` (`VITE_FIREBASE_*`, excluded by `.gitignore`).
+1. **Unresolved Historical Secret-Scanning Alerts:**
+   - Pre-rebuild Git history (intentionally preserved under `main` and tag `pre-rebuild-2027-01-01`) had GitHub secret-scanning alerts for Google API keys in historical `public/firebase-config.js` and `dsa-tracker/index.html`.
+   - Those alerts remain **unresolved verification items** until the keys are rotated/restricted or closed by the repository owner. Git history is not rewritten, and we never claim no API keys were exposed.
+2. **Legacy Firebase Isolation:**
+   - Legacy project **`tracker-83156`** will never be modified, read, or connected to by the rebuilt app.
+3. **New Firebase Project (Phase B Prerequisite):**
+   - Cloud sync in Phase B will target a **brand-new Firebase project** configured by the user with Google Auth and Realtime Database, supplied via gitignored `.env.local` (`VITE_FIREBASE_*`).
 
 ---
 
-## 2. Product Requirements & Acceptance Criteria
+## 2. Explicit Separation: Source Requirements vs Previously Agreed vs Recommendations
 
-### Core Architecture Promise
-Tracker is a single, coherent application—**not** separate apps stitched under one header. Every action (`Today` checklist completion, `DSA` timer stop, Quick Log, manual entry, or `Applications` update) flows through one unified `TrackerRepository` and updates the single underlying event/progress store, so **`Today`, `DSA`, and `Progress` always agree mathematically**.
+Every rule and constant in Tracker belongs strictly to one of three provenance tiers. All **`[C]` Configurable Recommendations** are editable by the user in `More -> Settings` / `PlanOverrides` and explicitly labelled in the UI.
 
-### Module Acceptance Criteria
-
-| Area | Requirements & Acceptance Criteria |
-|---|---|
-| **Onboarding & Bundled Plan** | Every newly authenticated (or local-demo) account receives the complete Jan–Aug 2027 canonical roadmap automatically from the app bundle (`0` JSON import needed). Refreshing or signing in across devices never duplicates plans or tasks. User customizations live in compact deltas (`/users/{uid}/planOverrides`), leaving the bundled canonical template untouched and safely restorable after preview + confirmation. |
-| **Today (Home)** | Answers within ~5 seconds on `380×844`: (1) Profile greeting & IST date switcher, (2) Single unambiguous status badge (`On track`, `Slightly behind`, `Behind schedule`, `Done for today`, or `Insufficient activity`), (3) Next milestone card with exact target/actual/remaining, (4) Actionable Today checklist (`Done`, `Skip`, `Undo`, `Edit`, `Start timer`, multi-unit progress e.g. `1 of 3 completed`, deep link to plan item), (5) `This week` summary + `Manual Assign` + `Smart Assign` (preview required, never silent). Custom todos never inflate roadmap progress. |
-| **DSA** | Topic-wise & month-wise catalog of all `450` canonical unique problems (`Jan–Jul`) + `50` August timed re-solves, preserving sheet order, LeetCode links, notes, mistake tags, status (`Not Touched` / `Attempted` / `Solved with Hint` / `Solved` / `Revisit`), hard-problem 7-day re-solve queue (`493`, `410`, `4`), Sunday 5-problem re-solve cadence, and session history. Strict separation: re-solves NEVER increment new-problem count; skipping NEVER counts as solved; stable canonical problem IDs prevent timer/import duplicates. |
-| **Unified Timer** | Single global active timer visible in header across all routes, persisted to `/users/{uid}/timer` + `localStorage` fallback so it survives refresh & device switches. Controls: `Start` (from Today or DSA), `Pause`, `Resume`, `Stop`, `Discard`, inline notes, elapsed vs estimate. Stopping opens Quick Log pre-filled (`durationMinutes`, `problemId` / `taskId`, `notes`). Sessions `>= 180 min` require explicit confirmation before saving (preventing overnight corruption). |
-| **Applications Pipeline** | Full 10-stage pipeline (`To research` -> `Interested` -> `Preparing` -> `Applied` -> `Referral requested` -> `Assessment` -> `Interview` -> `Offer` -> `Rejected` -> `Withdrawn`). Supports company, role, type, location, job URL, applied/deadline/follow-up dates, source, CTC/stipend, batch eligibility, contacts, referrals, resume version, interview notes, and explicit outcome. Includes `5`-day configurable follow-up reminders, canonical portals (`Where to apply`), and Referral + Cold Email + Follow-up templates parameterized by user `profile` (`passingYear=2028`, zero hardcoded `"Movie"`). |
-| **Progress & Analytics** | Single central pure calculation engine tracking all 20 roadmap domains: DSA new, DSA re-solves, DSA time, Dev lectures, Dev features shipped, Core CS topics, SQL (`/50`), Aptitude questions + accuracy %, LLD designs (`/10`), HLD topics/systems (`/8`), Communication recordings + filler WPM, Mock interviews (`/19`) + scores, Applications & referrals, STAR stories (`/10`), Machine coding (`/10`), Debugging (`/12`), Paper coding (`/20`), Projects (`2` live + Docker/CI), and OSS PRs (`2`). Shows synchronized integer daily catch-up pace (`ceil`), realistic effort check against configured weekly capacity, heatmap, weekly/monthly plan vs actual charts, and conservative forecasts (`null` unless `>= 14` active days, capped strictly inside `Jan 1 – Aug 31, 2027`). |
-| **Plan Explorer** | Organized browsable source roadmap covering all 15 DOCX pages (`Overview`, `College Calendar`, `Weekly Routine`, `Week-by-Week`, `Monthly Targets`, `DSA`, `Dev`, `Core CS`, `SQL`, `Aptitude`, `System Design`, `Communication`, `Interview Prep`, `Applications/Outreach`, `Resources`, plus `Source Notes & Discrepancies`). Deep links from any item to weekly/daily progress and allows editing personal targets/dates/blocks without touching canonical source. |
-| **History, Backup & Settings** | Profile (`name` with Google displayName fallback & zero hardcoded names, `passingYear` default `2028`, institution, course, `offerTarget`, timezone `Asia/Kolkata`, weekday/weekend hours, Sunday evening rest, internship `15h/wk` toggle, theme `light/dark`, busy dates, May end-sem override). Git-like lazy-loaded `commits/` timeline with diff preview, restore (which writes a *new* commit preserving forward history), versioned full JSON Export/Import with dry-run diff preview, and rule-enforced immutable commit history (advanced recovery unlock requires explicit confirmation + auto-backup). |
+| Parameter / Rule | Tier | Exact Value / Behaviour | Editable? | Rationale & Notes |
+|---|---|---|---|---|
+| Roadmap dates (`Jan 1 – Aug 31, 2027`) & `Week 1–17` + `Jan–Aug` targets | **`[A]` DOCX** | `17` weekly targets (`B024/B027`), `8` monthly running totals (`B058`), `450` new + `50` Aug re-solves (`B076–B085`), `122` recording prompts (`B089`) | User can override personal targets via `planOverrides` while canonical copy stays read-only | Stored independently—weekly & monthly tables are never forced to reconcile artificially. |
+| `MST-1` (`Mar 1–7`) & `MST-2` (`Apr 11–18`) | **`[A]` DOCX** | `1 DSA problem per day` (`B003`) | Dates/target editable in overrides | Daily `1/day` exam mode applied strictly to MST-1 & MST-2. |
+| `May End-sems` (`May`) | **`[A]` DOCX** | `5 DSA problems per week, no new development` (`B003`, `B060`) | Exact May exam date window & spread editable in `planOverrides` | **Never** converts May into MST's `1/day` daily rule; spreads `5/week` across May open/non-exam days with `0` new Dev. |
+| Sunday Re-solve Target | **`[A]` DOCX** | `5` re-solves scheduled every Sunday (`B021`) | Weekly target editable in overrides | Measured strictly against the `5` scheduled problems on Sunday (`X / 5`). |
+| Sunday `3-of-5` Pause Rule | **`[B]` Agreed** | Completing `< 3` of the `5` Sunday re-solves triggers a **2-day pause recommendation** for new DSA problems (Mon–Tue focused on re-solves/review) | Dismiss / Accept / Undo (`never` automatic) | Explained clearly with exact counts; never silently mutates tasks or counts Sundays-out-of-five. |
+| Weekday / Weekend Routine Totals | **`[A]` DOCX** | `3 h 40 min` (`220m`) weekday; `8 h 15 min` (`495m`) weekend Total row (`B019`, though weekend sub-rows sum to `505m`) | Fully editable in `Settings` | Source `10m` weekend discrepancy flagged transparently in `Plan`. |
+| Internship Mode (`Jun–Aug`) | **`[A]` DOCX** | `15h/wk` (`1h` weekday + `5h` per weekend day, `12/wk` DSA floor in `B052`/`B086`) | Toggle & hours editable in `Settings` | Applies when `internshipMode` is enabled. |
+| Application Follow-up Cadence | **`[A]` DOCX** | `5`-day follow-up interval (`B069`), `5/wk` Jan / `10/wk` Feb+ outreach (`B038`) | Editable interval in `Settings` | Generates due reminders without fabricating outcomes. |
+| Default Passing Year & Profile Name | **`[B]` Agreed** | `passingYear = 2028` (independent of 2027 plan), profile `name` with Google displayName fallback, zero hardcoded `"Movie"` | Editable in `Settings` | Parameterizes referral/cold-email templates & header. |
+| `> 3h` Timer Safety Prompt | **`[B]` Agreed** | Sessions `>= 180 min` require explicit confirmation/trim before logging | Threshold editable in `Settings` (`[C]`) | Prevents accidental overnight timer corruption. |
+| `Moonstone Fest` (`Feb 4–6`) Capacity | **`[C]` Rec.** | Defaults `"Light"` (`B003`) to `50%` daily minute budget (`110m` vs `220m`) | Editable daily budget % / mins | Source says `"Light"` without specifying minutes; user may set any custom minute limit. |
+| `Sunday Evening Off` Capacity Ceiling | **`[C]` Rec.** | Caps Sunday schedulable capacity at `65%` of configured weekend minutes (`~320m` of `495m`) | Toggle + ceiling % editable | Operationalizes `"Take Sunday evening off and sleep >= 7 hours"` (`B020`). |
+| `MST-1` / `MST-2` Minute Cap | **`[C]` Rec.** | Defaults MST exam days to `60m` max study budget for the `1` daily DSA problem | Editable (`15..240m`) | Source specifies problem count (`1/day`), not minute budget. |
+| Status Thresholds | **`[C]` Rec.** | `On track` (`>=90%`), `Slightly behind` (`75–89.9%`), `Behind schedule` (`<75%`), `Insufficient activity` (`<3` active days), `Done for today` (all scheduled tasks done) | Thresholds editable in `Settings` | Separately surfaced from DOCX `"80% adherence"` benchmark (`thresholdDefaults.adherenceFloorPct`). |
+| Conservative Forecast Gate | **`[C]` Rec.** | Requires `>= 14` elapsed roadmap days AND `>= 7` active logged days across a `21`-calendar-day rolling window | Documented as policy constant | Prevents misleading completion projections from 1–2 cram days. |
+| `Calm Restart Mode` after Gap | **`[C]` Rec.** | After `>= 3` consecutive zero-log missed days, Day 1 starts at `60%` daily capacity (`1` small win first) | Previewed & adjustable | Prevents overwhelming overdue task walls after a break. |
 
 ---
 
-## 3. Navigation, Screen Hierarchy & Design System
+## 3. Data Authority, Projections & Progress Calculation Rules
 
-### 3.1 Top-Level Navigation & Shell
-- **6 Primary Routes** (no nested sub-nav menus, max 1-tap from anywhere):
-  1. `/today` — Daily execution home (`Today` + `This Week` + `Smart Assign` / `+ Add Task`)
-  2. `/dsa` — Problem catalog, topics, filters, revision queue, problem detail drawer
-  3. `/applications` — Kanban/List pipeline, outreach templates, portals, 5-day follow-ups
-  4. `/progress` — Unified analytics, monthly/weekly actual vs plan, catch-up planner, heatmap
-  5. `/plan` — Organized 15-page roadmap explorer & personal target editor
-  6. `/settings` — Profile, Schedule & Calendar overrides, History timeline, Export/Import, Account & Sync
-- **Global Persistent Shell Elements:**
-  - **Top Utility Bar:** Brand + Active View Title | **Active Timer Chip** (hidden when idle; live `MM:SS` + Pause/Stop/Focus when active) | **Quick Log (`Ctrl+K`)** button | **Sync Pill** (`Saved` · `Saving...` · `Offline queued (N)` · `Save failed - Retry`) | **User Avatar / Theme Toggle**.
-  - **Desktop (`>= 1024px`, verified at `1440×900`):** Fixed `220px` calm left navigation rail + single fluid content column (`max-width: 1120px`, generous breathing room).
-  - **Mobile (`< 768px`, verified at `380×844` & `390×844`):** Clean compact top bar + sticky bottom 5-icon navigation bar (`Today`, `DSA`, `Apps`, `Progress`, `More -> Plan / Settings`) or 6 compact icon tabs with `>= 44px` hit targets and `0px` horizontal overflow.
+Every metric across `Today`, `DSA`, `Applications`, and `Progress` enforces strict separation between **authoritative events** and **derived projections**:
 
-### 3.2 Visual Design System Tokens
-- **Aesthetic Direction:** Quiet, high-craft editorial workspace (Linear / Things / Stripe Docs discipline). Zero neon gradients, zero glassmorphism blobs, zero fake badges or motivational popups.
-- **Typography:** `Inter` (UI) + `JetBrains Mono` (tabular numerals for dates, timers, problem IDs, paces, fractions — `font-variant-numeric: tabular-nums`). Clear hierarchy: `24px/600` Page Title, `16px/600` Section Heading, `14px/500` Task Row, `12px/500` Metadata.
-- **Color Palette (WCAG AA compliant in both themes):**
-  - **Light Theme:** Canvas `#F8F9FA`, Surface `#FFFFFF`, Subtle Surface `#F1F3F5`, Border `#E2E8F0`, Ink `#0F172A`, Muted Ink `#475569`, Primary Accent `#1E40AF` (deep indigo-blue), Positive `#15803D`, Warning `#B45309`, Danger `#B91C1C`.
-  - **Dark Theme:** Canvas `#0B0F17`, Surface `#111827`, Subtle Surface `#1E293B`, Border `#263244`, Ink `#F1F5F9`, Muted Ink `#94A3B8`, Primary Accent `#60A5FA`, Positive `#4ADE80`, Warning `#FBBF24`, Danger `#F87171`.
-- **Spacing & Density:** `4px` base grid (`8, 12, 16, 24, 32px`), `8px` button/card radius (`12px` modals/drawers), hairline `1px` borders instead of heavy drop shadows.
+### 3.1 Authoritative vs Derived Data Classification
 
-### 3.3 Screen Wireframes (Desktop `1440×900` & Mobile `380×844`)
+| Store Path | Authority Role | What It Holds | Integrity Rule |
+|---|---|---|---|
+| `/users/{uid}/logsByMonth/{ym}/{logId}` | **Authoritative** | Uniquely identified saved `WorkLog` events across all categories (`dsa_new`, `dsa_resolve`, `dev`, `core_cs`, `sql`, `aptitude`, `sys_design`, `recording`, `mock`, `app_activity`, `interview_skill`, `custom`) with `status: "active" | "reverted"`, `date`, `units`, `durationMin`, category refs (`problemId`, `taskId`, `topicId`), and optional metrics (`accuracyPct`, `fillerWpm`, `scoreOutOf10`). | **Sole source of truth** for actual completed work & time across all categories. Core quantities are immutable after write; Undo transitions `status` from `"active"` to `"reverted"` (never silent edits). |
+| `/users/{uid}/applications/{appId}` | **Authoritative** | Portfolio pipeline records including explicit `appliedAtDate`, `replyReceived` + `replyReceivedAt`, `assessmentAt`, `interviewAt`, `offerAt`, `stage`, notes. | Application KPIs come directly from explicit timestamps/flags and pipeline records. |
+| `/users/{uid}/profile` & `/planOverrides` | **Authoritative** | User preferences, capacity, custom targets, editable May dates, and non-log checklists (e.g., 10 STAR drafts if no timed session). | Overrides canonical defaults cleanly; never mutates canonical seed. |
+| `/users/{uid}/dsaProblems/{problemId}` | **Derived Projection + Metadata** | Derived counters (`newSolvedAt`, `resolveCount`, `totalMinutes`, derived completion state) + user metadata (`notes`, `mistakes`, `personalTag`, `nextReviewDate`). | **Never treated as authoritative proof of completion.** A problem marked `Solved` without a matching `active` `"dsa_new"` `WorkLog` does **not** increment actual DSA progress. Marking Solved in the DSA UI atomically creates both the `WorkLog` and projection update in one commit. |
+| `/users/{uid}/daily/{date}/tasks/{taskId}` | **Derived Execution Projection** | Daily assignment checklist (`status: "todo" | "done" | "skipped"`, `targetUnits`, `completedUnits`, `linkedLogIds`). | Skipping sets `status = "skipped"` and `0` work logs—never increments progress. Marking Done creates authoritative `WorkLog`(s). Undo reverts the linked `WorkLog` -> `"reverted"` and recomputes `completedUnits` & `status`. |
 
-```text
-+-----------------------------------------------------------------------------------+
-| MOBILE TODAY (380x844) — 5-Second Above-the-Fold Clarity                          |
-+-----------------------------------------------------------------------------------+
-| [Tracker]   [Timer 14:22 || []]   [Saved]   [+Log]                                |
-|-----------------------------------------------------------------------------------|
-| Good morning, Shabbir · Fri, Jan 15, 2027               [<] [Today] [>]           |
-| [On track]  Next milestone: End of Jan (48 / 74 DSA · 26 left · +2/day)           |
-|===================================================================================|
-| TODAY'S TASKS (2 / 5 done · 2h 10m left · Routine cap 3h 40m)    [+Task] [Smart]  |
-|-----------------------------------------------------------------------------------|
-| [x] Re-solve 1 old problem (LC 15)                                        [Undo]  |
-| [>] Striver Array Medium + Solve 2 new (1 of 2 done)    [1/2] [Log] [Start Timer] |
-| [ ] Dev lecture #13 + commit                             1h   [Done] [Skip] [..]  |
-| [ ] Record 3-min topic: "Kadane's algorithm"            10m   [Done] [Skip] [..]  |
-| [ ] Weekly applications sprint (Wk 2: 5 target)         30m   [Done] [Skip] [..]  |
-|-----------------------------------------------------------------------------------|
-| THIS WEEK (Wk 2: Jan 11–17) · 12 of 18 DSA · 2/8 Dev · 0/5 Apps      [View all v] |
-+-----------------------------------------------------------------------------------|
-|  [Today]       [DSA]       [Apps]       [Progress]       [Plan]       [Settings]  |
-+-----------------------------------------------------------------------------------+
+### 3.2 Category-Wide Consistency, Undo, Restore & Import Rules
+- **Same Rule Everywhere:** `Dev`, `Core CS`, `SQL`, `Aptitude`, `LLD`, `HLD`, `Communication`, `Mocks`, `STAR`, `Machine coding`, `Debugging`, `Paper coding`, and `OSS PRs` follow the identical authoritative-log rule: progress counters aggregate active `WorkLog` records filtered by `kind` and `date`.
+- **Re-solves vs New:** `dsa_resolve` logs NEVER increment `dsa_new` totals or progress bars (`Today`, `DSA`, `Progress`).
+- **Safe Undo:** Reversing a task completion runs a single atomic commit setting linked `WorkLog.status = "reverted"` (storing `revertedByCommitId`), decrementing/resetting `daily` task status, and recomputing `dsaProblems/{id}` projection from remaining active logs for that problem.
+- **Restore Reconciliation:** Whenever a snapshot/commit restore executes, `reconcileProjectionsFromLogs(activeLogs, dsaMeta)` deterministically rebuilds `dsaProblems` solved/resolve counts/minutes and `daily` completion counters directly from the restored authoritative `WorkLog` set.
+- **Validated Imports:** Full/partial JSON imports pass strict runtime Zod/schema checks (`schemaVersion`), normalize legacy/missing keys (`lc-` canonical IDs, missing empty Firebase objects `?? {}`), strip invalid orphan summary counters, run `reconcileProjectionsFromLogs()`, and require explicit dry-run diff preview confirmation before writing a `"import"` commit.
+
+---
+
+## 4. Timer Concurrency & Multi-Device Recovery Design
+
+Single active timer path: `/users/{uid}/timer`. All mutations use Firebase RTDB **`runTransaction()`** (and matching compare-and-set revision logic in local/test adapters).
+
+### 4.1 Timer Record Structure
+```ts
+interface TimerState {
+  state: 'idle' | 'running' | 'paused';
+  activeTimerId: string | null;       // UUID created cleanly per Start; used for idempotent Stop logId
+  revision: number;                   // Monotonically incremented integer (0, 1, 2...) on every CAS transition
+  activeTaskId: string | null;
+  activeProblemId: string | null;     // Canonical "lc-..." if tied to a DSA problem
+  category: WorkCategory | null;
+  label: string;
+  targetMinutes: number | null;
+  startedAtMs: number | null;         // Server-offset or epoch UTC ms for continuous elapsed timing
+  pausedAccumulatedMs: number;
+  pausedAtMs: number | null;
+  notes: string;
+  ownerDeviceId: string;
+  ownerTabId: string;
+  updatedAtMs: number;
+  lastStopLogId: string | null;       // Idempotency receipt for last completed Stop
+}
 ```
 
-```text
-+-----------------------------------------------------------------------------------+
-| DESKTOP SHELL (1440x900)                                                          |
-+--------------+--------------------------------------------------------------------+
-| Tracker 2027 | Good morning, Shabbir · Fri, Jan 15, 2027        [Saved ✓] [Ctrl+K]|
-|--------------|--------------------------------------------------------------------|
-| > Today      | [On track]   Next: Jan Milestone — DSA 48/74 (65%) | SQL 0/0       |
-|   DSA        |              Aptitude 60/160 | Apps 3/23 · Remaining: 26 DSA (+2/d) |
-|   Apps       |--------------------------------------------------------------------|
-|   Progress   | TODAY'S CHECKLIST (3h 40m budget)              [+ Assign / Add]    |
-|   Plan       |  1. [x] Re-solve LC 15 (3Sum) · 18m               [Undo]           |
-|   Settings   |  2. [>] DSA New: 1 / 2 solved (LC 1 done, LC 560 next)  [Timer]    |
-|              |  3. [ ] Dev: Code Thread #13 + GitHub commit · 1h     [Done] [...] |
-|              |  4. [ ] Record 3-min: "Kadane's algorithm" · 10m      [Done] [...] |
-|              |  5. [ ] Applications: 5 target this week · 30m        [Done] [...] |
-|--------------|--------------------------------------------------------------------|
-| Active Timer | THIS WEEK AT A GLANCE (Wk 2 · Jan 11–17)           [Smart Assign]  |
-| LC 560       |  DSA New    [########....] 12/18   Dev Lectures  [###.......] 3/8  |
-| 14:22  [||]  |  Re-solves  [###.........]  1/5    Aptitude Qs   [#####.....] 20/40|
-| [Stop & Log] |  Core CS    [#####.......]  1/2    Applications  [###.......] 3/5  |
-+--------------+--------------------------------------------------------------------+
-```
+### 4.2 Compare-and-Set (`runTransaction`) Transition Rules
+1. **Start (Claim Lock):** Transaction accepts ONLY if `current == null || current.state === 'idle'`. Sets `state: 'running'`, fresh `activeTimerId`, `revision: (current?.revision ?? 0) + 1`, `startedAtMs: nowMs`, `ownerDeviceId`, `ownerTabId`.
+   - *Conflict Handling:* If another tab/device already holds `state !== 'idle'`, transaction aborts and UI shows an explicit conflict banner (`"Timer already active on <device> for '<label>' — Resume / Stop that session or Discard it first"`). **Two simultaneous active timers are impossible.**
+2. **Pause / Resume / Edit Notes / Discard:** Transaction requires `current.activeTimerId === expectedTimerId && current.revision === expectedRevision` and increments `revision + 1`. Stale tabs receive the newer server snapshot automatically via `.onValue` subscription and reject stale overwrites with a non-destructive notice.
+3. **Stop -> Guaranteed Exactly-One Work Log:**
+   - Stop opens the Quick Log sheet pre-filled with computed elapsed minutes (`> 3h` triggers explicit confirmation/edit guard).
+   - Confirming Log builds deterministic `logId = "timer-" + activeTimerId` and `commitId` (derived deterministically from `mutationId`).
+   - First runs CAS check/atomic multi-path `update()`: verifies `/users/{uid}/timer/activeTimerId === expectedTimerId` (or idempotency guard) -> writes `/logsByMonth/{ym}/{stopLogId}`, updates task & `dsaProblems` projection, resets `/timer` (`state: 'idle'`, `activeTimerId: null`, `lastStopLogId: stopLogId`, `revision + 1`), and appends `/commits/{commitId}`.
+   - If network drops mid-flight and user/offline-queue retries, `logId` is still `"timer-" + activeTimerId`: writing the same deterministic `logId` and checking `/logsByMonth/{ym}/{stopLogId}` guarantees **at most 1 work log** even across concurrent tabs or retries.
 
-**Additional Wireframed Flows:**
-- **Smart Assign Preview Modal/Drawer:** Shows `(A) Week capacity summary & active calendar mode (e.g. Normal / Fest / MST-1 / Blocked Sun)`, `(B) Day-by-day proposed columns Mon..Sun with workload bar vs cap`, `(C) Warning banner if overload or unscheduled spillover exists + Recovery options (Trim to weekly minimum / Spread spillover to next week / Keep manual backlog)`, `(D) Explicit reason log per placement`, `(E) Editable controls (move day / lock / adjust minutes)` -> `[Approve & Apply (N tasks)]` / `[Cancel]`.
-- **DSA Screen (`/dsa`):** Filter bar (`Search ID/title`, `Month Jan..Aug`, `Topic`, `Status`, `New vs Re-solve`), Summary strip (`48 / 450 New · 6 / 50 Aug Re-solve · 3-of-5 Rule: Healthy`), Topic/Day accordions in canonical roadmap order (`Jan 1..31`, `Feb 1..28`, `Mar–Apr weeks`, `May–Aug months`), row click opens non-intrusive slide-over inspector (`Problem Link`, `Status`, `Time Logged`, `Notes`, `Mistakes`, `Next Revisit Date`, `Start Timer`, `Log Session`).
-- **Applications Screen (`/applications`):** Top KPI strip (`This Week 3/5`, `Total`, `Replies`, `Assessments`, `Interviews`, `Offers`, `Conversion %`), Due-Today `5-day` Follow-ups strip, View toggle (`Pipeline Board` / `Table`), `Portals & Templates` drawer (`Referral`, `Cold Email <120w`, `5-day Follow-up`, `Recruiter DM` bound to `profile`).
-- **Progress Screen (`/progress`):** Hero Overall Index + Honest Forecast Banner (shows realistic estimate or `"Need >=14 active days before forecasting"`), Catch-Up Calculator card (strictly synchronized integer daily pace + feasibility check), Monthly Plan-vs-Actual grouped bars, Study Consistency Heatmap (`Jan 1 – Aug 31, 2027`), Category Matrix covering all 20 metrics + Score/WPM trends (Aptitude accuracy %, Mock `/10`, Recording filler WPM).
+### 4.3 LocalStorage & Firebase Recovery Interaction
+- `localStorage` holds ONLY a per-user mirror (`tracker_timer_mirror_{uid}`) + idempotent offline pending queue (`tracker_pending_mutations_{uid}`).
+- **Refresh while online:** Continuous elapsed time computes dynamically from `nowMs - startedAtMs - pausedAccumulatedMs`, synchronized immediately with server `/timer`.
+- **Offline Start / Pause / Stop -> Reconnect:** Offline intent queue stores `{ expectedRevision, activeTimerId, pendingLogId }`. On reconnect, engine checks remote `/timer`:
+  - If remote `revision > expectedRevision` (another device already stopped or modified it), local stale mutation is NOT blindly applied; if a `Stop` is pending for a timer that remote still shows active, it executes the atomic multi-path commit; if remote already logged `lastStopLogId === stopLogId`, the duplicate retry is retired cleanly as already-applied.
+- **Explicit Concurrency Tests Required:** Simultaneous 2-tab `Start` (only 1 succeeds), stale-tab `Pause` after Tab B paused/stopped, offline `Stop` + second-tab `Stop` producing `1` log, page refresh mid-session preserving elapsed seconds.
 
 ---
 
-## 4. Application Architecture & Project Structure
+## 5. Navigation, Wireframes & Mobile Clarity (Locked)
 
-Clean 4-layer unidirectional dependency architecture (`UI -> Data/Repo -> Domain -> Bundled Canonical Plan`):
+### 5.1 Locked Cross-Device Navigation Model
+No duplicate or ambiguous navigation alternatives:
+- **Mobile (`< 768px`, tested at `380×844` & `390×844`):** Fixed bottom navigation bar with **5 destinations**:
+  1. `Today` (`/today`)
+  2. `DSA` (`/dsa`)
+  3. `Applications` (`/applications`)
+  4. `Progress` (`/progress`)
+  5. `More` (opens accessible bottom sheet linking to **`Plan`** (`/plan`), **`Settings`** (`/settings`), and quick sync/account summary).
+- **Desktop (`>= 1024px`, tested at `1440×900`):** Fixed `220px` left navigation rail exposing the **exact same 6 primary routes** (`Today`, `DSA`, `Applications`, `Progress`, `Plan`, `Settings`) with active timer widget in header/rail and `Ctrl+K` Quick Log trigger.
 
+### 5.2 Visual Direction & Clean Wireframes
+- **No `"Overall Index"`:** Removed completely—`Progress` displays concrete, transparent actual/target counts and percentages per domain (`DSA New`, `DSA Re-solves`, `Dev`, `Core CS`, `SQL`, `Aptitude`, `System Design`, `Communication`, `Mocks`, `Applications`, `Interview Skills`) rather than an opaque composite number.
+- **Design System:** Clean `Inter` + `JetBrains Mono` (`tabular-nums`), light (`#F8F9FA` / `#FFFFFF` / `#1E40AF`) and dark (`#0B0F17` / `#111827` / `#60A5FA`) surfaces, `1px` borders, zero gradient spam or fake cards.
+
+```text
+MOBILE TODAY (380x844 — Locked 5-Tab Bottom Nav)
++---------------------------------------------------------------+
+| Tracker  [14:22 LC 560 || []]           [Saved]  [+ Log]     |
+|---------------------------------------------------------------|
+| Good morning, Shabbir · Fri, Jan 15         [<] [Today] [>]   |
+| [On track] Next milestone: Jan (48/74 DSA · 26 left · +2/d)   |
+|---------------------------------------------------------------|
+| TODAY'S CHECKLIST (3h 40m budget)             [+Task] [Smart] |
+| [x] Re-solve 1 old (LC 15) · 18m                      [Undo]  |
+| [>] Striver Arrays + 2 new (1 of 2 done)   [1/2] [Log] [Timer]|
+| [ ] Dev lecture #13 + commit · 1h          [Done][Skip] [...] |
+| [ ] Record 3-min: "Kadane's algorithm" · 10m [Done][Skip] [...] |
+| [ ] Weekly apps sprint (Wk 2: 5 target) · 30m [Done][Skip]     |
+|---------------------------------------------------------------|
+| THIS WEEK (Wk 2) · 12/18 DSA · 3/8 Dev · 3/5 Apps   [Expand]  |
++---------------------------------------------------------------+
+| [Today]    [DSA]    [Apps]    [Progress]    [More (Plan/Set)] |
++---------------------------------------------------------------+
+```
+
+---
+
+## 6. Application Architecture & Project Structure
+
+Strict 4-layer dependency hierarchy (`pages / ui` -> `data` -> `domain` -> `plan`):
 ```text
 Tracker/
-├── Plan, 2027.docx                     # Unmodified 15-page canonical Word doc
-├── PLAN_SOURCE_COVERAGE.md             # Exact 15-page, 600-link source inventory
+├── Plan, 2027.docx                     # Unmodified canonical Word document
+├── PLAN_SOURCE_COVERAGE.md             # Source inventory & automated parity test spec
 ├── docs/
-│   └── PHASE_A_SPEC.md                 # Architecture, schema, UI, scheduling & test spec
-├── package.json                        # React 18, TypeScript, Vite, Firebase JS SDK, Vitest, Playwright
-├── vite.config.ts
-├── tsconfig.json
-├── database.rules.json                 # Strict new-project RTDB security rules
-├── database.rules.test.ts              # Firebase Emulator rules test suite
+│   ├── PHASE_A_SPEC.md                 # This specification
+│   └── PHASE_A_DECISIONS.md            # Concise Phase A decision ledger
+├── database.rules.json                 # Strict field-validated RTDB rules
+├── database.rules.test.ts              # Firebase Emulator security & tamper test suite
 ├── scripts/
-│   └── extract-canonical-plan.mjs      # Reproducible build/verify script checking DOCX parity
+│   └── verify-plan-parity.mjs          # Direct DOCX <-> canonicalPlan.ts parity verifier
 └── src/
-    ├── main.tsx
-    ├── app/
-    │   ├── App.tsx                     # Router, ThemeProvider, AuthProvider, RepoProvider
-    │   ├── Shell.tsx                   # Unified nav, ActiveTimerBanner, SyncStatusPill
-    │   └── ErrorBoundary.tsx           # Recovery screen + one-click local JSON backup
-    ├── plan/                           # LAYER 1: Read-only canonical 2027 seed (zero DB duplication)
-    │   ├── canonicalPlan.ts            # Complete Jan–Aug 2027 roadmap (17 wks, 8 mos, 450+50 DSA, 600 links, 122 topics)
-    │   ├── canonicalPlan.types.ts
-    │   └── index.ts                    # Pure mergeCanonicalWithOverrides(canonical, overrides)
-    ├── domain/                         # LAYER 2: 100% pure TypeScript, zero React/Firebase imports
-    │   ├── date/istDate.ts             # Strictly Asia/Kolkata calendar math, week index, midnight boundaries
-    │   ├── models.ts                   # Task, WorkLog, DsaProblemState, ApplicationRecord, CommitEntry, BackupFile
-    │   ├── analytics/metrics.ts        # SINGLE SOURCE OF TRUTH for all Today/DSA/Progress calculations
-    │   ├── analytics/forecast.ts       # Conservative completion & catch-up pace calculations
-    │   ├── scheduler/smartAssign.ts    # Deterministic Smart Assign engine + overload/recovery diagnostics
-    │   ├── templates/outreach.ts       # Profile-bound Referral/Cold Email/Follow-up generators
-    │   └── validation/schemas.ts       # Strict runtime validation for imports, mutations, Firebase nulls
-    ├── data/                           # LAYER 3: State orchestration, Firebase RTDB & reliability
-    │   ├── Repository.tsx              # Single write path, optimistic state + rollback + save state machine
-    │   ├── firebaseClient.ts           # Reads VITE_FIREBASE_* config; never connects to tracker-83156
-    │   ├── adapters/
-    │   │   ├── StorageAdapter.ts       # Interface implemented identically by Firebase & InMemory/Local test adapters
-    │   │   ├── FirebaseAdapter.ts      # Multi-path atomic update(), lazy month queries, offline queue
-    │   │   └── LocalFallbackAdapter.ts # For local/e2e offline mode without cloud credentials
-    │   ├── commitEngine.ts             # Atomic multi-path write + append-only commit entry + periodic snapshots
-    │   ├── offlineQueue.ts             # Idempotent clientMutationId queue persisted in IndexedDB/localStorage
-    │   └── backup/exportImport.ts      # Versioned JSON full export + diff preview + safe restore
-    ├── ui/                             # Design system primitives (zero business logic)
-    │   ├── tokens.css                  # Light/dark CSS variables, typography, spacing
-    │   └── components/                 # Button, Badge, Sheet, Drawer, ProgressBar, Heatmap, ChartPrimitives
-    └── pages/                          # LAYER 4: Screen views (read derived metrics from domain/analytics)
-        ├── TodayPage.tsx
-        ├── DsaPage.tsx
-        ├── ApplicationsPage.tsx
-        ├── ProgressPage.tsx
-        ├── PlanPage.tsx
-        └── SettingsPage.tsx
+    ├── plan/                           # Bundled canonical 2027 plan (static read-only)
+    ├── domain/                         # Pure TS: istDate, models, analytics, forecast, smartAssign, schemas
+    ├── data/                           # Repository, FirebaseAdapter, LocalFallbackAdapter, commitEngine, offlineQueue, backup
+    ├── ui/                             # Design tokens, primitives
+    └── pages/                          # TodayPage, DsaPage, ApplicationsPage, ProgressPage, PlanPage, SettingsPage
 ```
 
 ---
 
-## 5. Firebase Realtime Database Schema & Security Rules Strategy
+## 7. Revised Firebase Schema, Field Validation & Immutable History Rules
 
-> **Target:** A **brand-new Firebase project** configured in Phase B (Realtime Database + Google Auth). Never `tracker-83156`.
+> **Unverified Draft Notice:** The security rules below are an architectural design draft. **Security compliance will not be claimed complete until `database.rules.test.ts` passes against the Firebase Emulator Suite in Phase B/F.**
 
-### 5.1 Storage-Efficient RTDB Path Layout
+### 7.1 Revised Schema Structure (`/users/{uid}/...`)
+- `profile`: `{ name, passingYear, institution, course, offerTarget, timezone, weekdayMinutes, weekendMinutes, sundayEveningOff, internshipMode, theme, updatedAtMs }`
+- `planOverrides`: `{ calendarOverrides, weeklyOverrides, monthlyOverrides, statusThresholds, heuristicSettings }`
+- `daily/{yyyy-mm-dd}/tasks/{taskId}`: `{ id, sourcePlanRef, category, title, estimatedMin, status, targetUnits, completedUnits, linkedLogIds, priority, locked, isCustom, order, updatedAtMs }`
+- `logsByMonth/{yyyy-mm}/{logId}` (Authoritative): `{ id, kind, date, durationMin, units, status, problemId?, taskId?, topicId?, fillerWpm?, accuracyPct?, scoreOutOf10?, notes?, clientMutationId, createdAtMs, revertedAtMs?, revertedByCommitId? }`
+- `dsaProblems/{problemId}` (Derived projection + metadata): `{ problemId, status, newSolvedAt?, resolveCount, lastResolvedAt?, totalMinutes, notes?, mistakes?, nextReviewDate?, updatedAtMs }`
+- `applications/{appId}`: `{ id, company, role, roleType, location, jobUrl, stage, appliedAtDate?, deadlineDate?, followUpDate?, replyReceived, replyReceivedAt?, assessmentAt?, interviewAt?, offerAt?, source, stipendOrCtc, batchEligibility, contactName, contactInfo, referredBy, resumeVersion, notes, interviewNotes, result, updatedAtMs }`
+- `timer`: CAS-protected single timer node (Section 4.1)
+- `commits/{commitId}` (Append-only): `{ id, timestampMs, deviceId, actionType, summary, mutationId, baseCommitId, changedPaths }`
+- `snapshots/{snapId}` (Append-only periodic/restore checkpoints): `{ id, createdAtMs, commitId, schemaVersion, payload }`
+- `meta`: Tightly scoped explicit leaves ONLY (`schemaVersion`, `commitCount`, `lastCommitId`, `lastMutationId`) — **NO broad `.write` wildcard**, NO fake unlock flag.
 
-Static canonical plan items (`450` DSA problem URLs, `17` week descriptions, `600` reference URLs, `122` recording prompts) live **exclusively in `src/plan/canonicalPlan.ts`**. Firebase stores ONLY user-specific mutable state:
+### 7.2 Atomic Multi-Path Updates & History Integrity
+- Every normal action (`Done`, `Undo`, `Quick Log`, `Timer Stop`, `Smart Assign Apply`, `Plan Override`, `Application Edit`, `Restore`, `Advanced JSON Edit`) executes one RTDB `update(ref('/users/' + uid), multiPathPatch)` combining:
+  1. Target mutable leaf updates (`logsByMonth/...`, `daily/...`, `dsaProblems/...`, `profile/...`, etc.)
+  2. One new append-only `commits/{commitId}` entry referencing `baseCommitId` and `mutationId`
+  3. Specific updated `meta/commitCount`, `meta/lastCommitId`, `meta/lastMutationId`
+  4. Optional new append-only `snapshots/{snapId}` (every `25` commits or pre-restore/pre-JSON-edit).
+- **Atomicity Guarantee:** Firebase evaluates security & `.validate` rules on every affected path inside the multi-path `update()`. If ANY field fails validation or attempts to mutate an existing commit/snapshot, the entire atomic `update()` is rejected and zero state is altered.
+- **How Advanced JSON Editing & Restore Respect Immutability:**
+  - Client unlock NEVER alters or bypasses Firebase rules—it only unlocks the UI warning flow after typing explicit confirmation, automatically writes a backup snapshot + new `"json_edit"` / `"restore"` commit, and writes **new** updated mutable leaves (plus newly appended/reverted `logsByMonth` entries).
+  - Existing `commits/{commitId}` and `snapshots/{snapId}` entries are strictly `!data.exists() && newData.exists()` and **cannot** be modified or deleted by the app or JSON editor. Restoring state `C5` from `C20` creates commit `C21` (`actionType: "restore"`), keeping `C5..C20` intact so forward history is never lost.
 
-```text
-/users/{uid}/
-  profile/                      # Small (~1 KB) — loaded on boot
-    name, passingYear (2028), institution, course, offerTarget, timezone ("Asia/Kolkata"),
-    weekdayMinutes (220), weekendMinutes (495), sundayEveningOff (true),
-    internshipMode (false), theme ("light"|"dark"), updatedAt
-
-  planOverrides/                # Small (~5 KB) — loaded on boot (only user edits/customizations)
-    calendarOverrides/          # e.g., exact May end-sem date range, manually blocked dates ["2027-02-19"]
-    weeklyOverrides/{weekNum}/  # Custom edited targets, dates, durations, or disabled flags
-    monthlyOverrides/{month}/   # Custom edited monthly goals
-    coreCsCompleted/{topicId}
-    sysDesignCompleted/{itemId}
-    starStories/{storyId}       # status, draftNotes
-    interviewSkills/{skillId}   # machine_coding, debugging, paper_coding, oss_pr, etc. counts/notes
-    dailyScheduleSlots/         # Optional routine customization
-
-  daily/                        # Date-keyed tasks — Today loads ONLY active week +-7 days via shallow/range query!
-    {yyyy-mm-dd}/
-      tasks/{taskId}/           # id, sourcePlanRef, category, title, estimatedMin, status ("todo"|"done"|"skipped"),
-                                # targetUnits, completedUnits, priority, locked, isCustom, order, updatedAt
-
-  logsByMonth/                  # Partitioned by YYYY-MM — prevents downloading full history on boot!
-    {yyyy-mm}/
-      {logId}/                  # Client UUIDv4 (idempotent retries!).
-                                # kind ("dsa_new"|"dsa_resolve"|"dev"|"core_cs"|"sql"|"aptitude"|"sys_design"|"recording"|"mock"|"app"|"interview_skill"|"custom"),
-                                # date ("yyyy-mm-dd"), durationMin, units, topicId, problemId, taskId,
-                                # fillerWpm?, accuracyPct?, scoreOutOf10?, notes?, clientMutationId, createdAt
-
-  dsaProblems/                  # Sparse map ONLY for problems the user has touched (~0–500 entries)
-    {canonicalProblemId}/       # e.g. "lc-1", "lc-493" (numeric/canonical slug ONLY — prevents duplicates!)
-      status ("not_touched"|"attempted"|"solved_hint"|"solved"|"revisit"),
-      newSolvedAt?, resolveCount, lastResolvedAt?, totalMinutes, notes, mistakes, nextReviewDate
-
-  applications/                 # Portfolio applications pipeline
-    {appId}/                    # company, role, roleType, location, jobUrl, stage, appliedDate, deadlineDate,
-                                # followUpDate, source, stipendOrCtc, batchEligibility, contactName, contactInfo,
-                                # referredBy, resumeVersion, notes, interviewNotes, result, updatedAt
-
-  timer/                        # Single active timer node (~300 bytes) — synced live across tabs/devices
-    activeTaskId, activeProblemId?, label, targetMinutes?, startedAtMs, pausedAccumulatedMs,
-    pausedAtMs?, isPaused, notes, deviceId, updatedAt
-
-  commits/                      # Append-only Git-like audit log — paginated lazy-load (last 20 in Settings)
-    {commitId}/                 # Timestamp-ordered push/UUID key:
-                                # timestampMs, deviceId, actionType, summary, mutationId,
-                                # changedPaths (compact path diffs ONLY: before/after per touched leaf!)
-
-  snapshots/                    # Periodic compact state checkpoints (every 25 commits or manual export/restore)
-    {snapshotId}/               # createdAtMs, commitId, schemaVersion, payload (user delta tree — NO static plan!)
-
-  meta/
-    schemaVersion (1)
-    commitCount
-    lastMutationId
-    recoveryUnlock/             # Server-verified unlock window for emergency JSON restore/repair only
-      unlockedAtMs, reason, expiresAtMs
-```
-
-**Why this fixes every past flaw:**
-1. **Zero Full-State Overwrites:** Completing one task uses a Firebase multi-path `update()` touching ONLY `daily/{date}/tasks/{taskId}`, `logsByMonth/{yyyy-mm}/{logId}`, `dsaProblems/{id}`, and `commits/{commitId}`.
-2. **Firebase Empty-Array Safe:** We never depend on empty arrays (`[]`) or `{}` existing in Firebase snapshots; domain normalization wraps every missing branch (`snapshot ?? {}`) through a strict defensive normalizer.
-3. **Zero Duplicate Writes on Retry:** Every mutation carries a deterministic or pre-generated `clientMutationId` / `logId`; retried multi-path writes hit the exact same keys idempotently.
-
-### 5.2 Database Rules (`database.rules.json` Security Strategy)
-
+### 7.3 Strict `database.rules.json` Design (No Wildcard `meta` Write)
 ```json
 {
   "rules": {
@@ -257,128 +209,135 @@ Static canonical plan items (`450` DSA problem URLs, `17` week descriptions, `60
     "users": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
-        "profile":        { ".write": "auth != null && auth.uid === $uid" },
-        "planOverrides":  { ".write": "auth != null && auth.uid === $uid" },
-        "daily":          { ".write": "auth != null && auth.uid === $uid" },
-        "dsaProblems":    { ".write": "auth != null && auth.uid === $uid" },
-        "applications":   { ".write": "auth != null && auth.uid === $uid" },
-        "timer":          { ".write": "auth != null && auth.uid === $uid" },
+        "profile": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.hasChildren(['passingYear', 'timezone', 'weekdayMinutes', 'weekendMinutes', 'theme', 'updatedAtMs']) && newData.child('passingYear').isNumber() && newData.child('passingYear').val() >= 2020 && newData.child('passingYear').val() <= 2035 && newData.child('timezone').val() === 'Asia/Kolkata' && (newData.child('theme').val() === 'light' || newData.child('theme').val() === 'dark') && newData.child('weekdayMinutes').isNumber() && newData.child('weekdayMinutes').val() >= 0 && newData.child('weekdayMinutes').val() <= 1440 && newData.child('weekendMinutes').isNumber() && newData.child('weekendMinutes').val() >= 0 && newData.child('weekendMinutes').val() <= 1440"
+        },
+        "planOverrides": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.isObject() || newData.val() === null"
+        },
+        "daily": {
+          "$date": {
+            "tasks": {
+              "$taskId": {
+                ".write": "auth != null && auth.uid === $uid && $date.matches(/^\\d{4}-\\d{2}-\\d{2}$/)",
+                ".validate": "!newData.exists() || (newData.hasChildren(['id', 'category', 'title', 'status', 'targetUnits', 'completedUnits', 'updatedAtMs']) && (newData.child('status').val() === 'todo' || newData.child('status').val() === 'done' || newData.child('status').val() === 'skipped') && newData.child('targetUnits').isNumber() && newData.child('targetUnits').val() >= 1 && newData.child('completedUnits').isNumber() && newData.child('completedUnits').val() >= 0)"
+              }
+            }
+          }
+        },
         "logsByMonth": {
           "$ym": {
             "$logId": {
-              ".write": "auth != null && auth.uid === $uid",
-              ".validate": "newData.hasChildren(['kind', 'date', 'createdAt'])"
+              ".write": "auth != null && auth.uid === $uid && $ym.matches(/^\\d{4}-\\d{2}$/) && newData.exists()",
+              ".validate": "newData.hasChildren(['id', 'kind', 'date', 'durationMin', 'units', 'status', 'clientMutationId', 'createdAtMs']) && newData.child('kind').val().matches(/^(dsa_new|dsa_resolve|dev|core_cs|sql|aptitude|sys_design|recording|mock|app_activity|interview_skill|custom)$/) && newData.child('date').val().beginsWith($ym) && newData.child('durationMin').isNumber() && newData.child('durationMin').val() >= 0 && newData.child('durationMin').val() <= 1440 && newData.child('units').isNumber() && newData.child('units').val() >= 0 && newData.child('units').val() <= 500 && (!data.exists() ? newData.child('status').val() === 'active' : (data.child('status').val() === 'active' && newData.child('status').val() === 'reverted' && newData.child('kind').val() === data.child('kind').val() && newData.child('date').val() === data.child('date').val() && newData.child('durationMin').val() === data.child('durationMin').val() && newData.child('units').val() === data.child('units').val() && newData.child('revertedByCommitId').isString()))"
             }
           }
+        },
+        "dsaProblems": {
+          "$problemId": {
+            ".write": "auth != null && auth.uid === $uid && $problemId.matches(/^lc-[0-9]+$/)",
+            ".validate": "!newData.exists() || (newData.hasChildren(['problemId', 'status', 'resolveCount', 'totalMinutes', 'updatedAtMs']) && newData.child('problemId').val() === $problemId && (newData.child('status').val() === 'not_touched' || newData.child('status').val() === 'attempted' || newData.child('status').val() === 'solved_hint' || newData.child('status').val() === 'solved' || newData.child('status').val() === 'revisit') && newData.child('resolveCount').isNumber() && newData.child('resolveCount').val() >= 0)"
+          }
+        },
+        "applications": {
+          "$appId": {
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "!newData.exists() || (newData.hasChildren(['id', 'company', 'role', 'stage', 'replyReceived', 'updatedAtMs']) && newData.child('company').isString() && newData.child('company').val().length > 0 && newData.child('stage').val().matches(/^(To research|Interested|Preparing|Applied|Referral requested|Assessment|Interview|Offer|Rejected|Withdrawn)$/) && newData.child('replyReceived').isBoolean())"
+          }
+        },
+        "timer": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.hasChildren(['state', 'revision', 'pausedAccumulatedMs', 'updatedAtMs']) && (newData.child('state').val() === 'idle' || newData.child('state').val() === 'running' || newData.child('state').val() === 'paused') && newData.child('revision').isNumber() && newData.child('revision').val() >= 0 && (!data.exists() || newData.child('revision').val() === data.child('revision').val() + 1)"
         },
         "commits": {
           "$commitId": {
             ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.exists()",
-            ".validate": "newData.hasChildren(['timestampMs', 'actionType', 'summary', 'changedPaths'])"
+            ".validate": "newData.hasChildren(['id', 'timestampMs', 'deviceId', 'actionType', 'summary', 'mutationId', 'baseCommitId', 'changedPaths']) && newData.child('id').val() === $commitId && newData.child('summary').isString() && newData.child('summary').val().length > 0 && newData.child('mutationId').isString()"
           }
         },
         "snapshots": {
           "$snapId": {
             ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.exists()",
-            ".validate": "newData.hasChildren(['createdAtMs', 'commitId', 'payload'])"
+            ".validate": "newData.hasChildren(['id', 'createdAtMs', 'commitId', 'schemaVersion', 'payload']) && newData.child('id').val() === $snapId && newData.child('schemaVersion').isNumber() && newData.child('schemaVersion').val() >= 1"
           }
         },
         "meta": {
-          ".write": "auth != null && auth.uid === $uid"
-        }
+          "schemaVersion": { ".write": "auth != null && auth.uid === $uid", ".validate": "newData.isNumber() && newData.val() >= 1" },
+          "commitCount":   { ".write": "auth != null && auth.uid === $uid", ".validate": "newData.isNumber() && (!data.exists() ? newData.val() >= 0 : newData.val() === data.val() + 1)" },
+          "lastCommitId":  { ".write": "auth != null && auth.uid === $uid", ".validate": "newData.isString() && root.child('users').child($uid).child('commits').child(newData.val()).exists()" },
+          "lastMutationId":{ ".write": "auth != null && auth.uid === $uid", ".validate": "newData.isString() && newData.val().length > 0" },
+          "$other":        { ".validate": false }
+        },
+        "$other": { ".validate": false }
       }
     }
   }
 }
 ```
-> **Critical Security Property:** Because `.write` is declared at each child node (`profile`, `daily`, ..., and NEVER on `/users/$uid`), Firebase cannot accidentally inherit `.write = true` onto `commits/`. Once `$commitId` exists (`data.exists()`), normal app access **cannot overwrite or delete a commit** (`!data.exists() && newData.exists()`). Restoring an earlier state writes a **new** commit + **new** state leaves rather than deleting history! If an emergency recovery export/import happens, it writes the restored leaves cleanly and appends a `"restore"` commit.
+*(Exact per-leaf rules for `planOverrides` children & `$other: false` guards will be completed alongside `database.rules.test.ts` and verified in the Firebase Emulator.)*
 
 ---
 
-## 6. Unified Data Model & Single Calculation Strategy
+## 8. Unified Analytics, Forecasts & Application Statistics
 
-### 6.1 Strict `Asia/Kolkata` Date Engine (`src/domain/date/istDate.ts`)
-- Every timestamp is converted via `Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' })` into canonical `YYYY-MM-DD` strings (`2027-01-01` .. `2027-08-31`). Zero UTC `.toISOString().slice(0,10)` bugs around midnight!
-- Dynamically reads system clock `now` (with pure dependency injection `nowDate?: IstDateString` for deterministic testing). Never hardcodes `"2027-01-01"`.
-- Roadmap phase classification: `before_roadmap` (`< 2027-01-01`), `in_roadmap` (`2027-01-01 .. 2027-08-31`), `post_roadmap` (`> 2027-08-31`).
-- Week index mapping strictly matches the DOCX table (`Week 1` = `Jan 1–Jan 10`, `Week 2` = `Jan 11–Jan 17`, ..., `Week 17` = `Apr 26–May 2`, followed by monthly-bounded weeks `May 3–Aug 31`).
+### 8.1 IST Date Handling & Weekly/Monthly Independence
+- Pure `src/domain/date/istDate.ts` formats all epochs via `Asia/Kolkata` into `YYYY-MM-DD`, handles midnight transitions cleanly, and reads clock dynamically (`now` injectable for tests).
+- **Weekly targets (`Wk 1–17`)** and **Monthly running totals (`Jan–Aug`)** remain **independent** (as defined in DOCX `B024`/`B027` vs `B058`)—overlapping boundary discrepancies (Week 13 vs End of Mar; Week 17 vs End of Apr) are preserved verbatim with source notes, never reconciled via fake rows.
 
-### 6.2 Single Source of Truth Formulas (`src/domain/analytics/metrics.ts`)
+### 8.2 Synchronized Daily Catch-Up Pace
+$$\text{dailyRequired} = \left\lceil \frac{\max(0, \text{periodTarget} - \text{actualActiveLogs})}{\max(1, \text{remainingCalendarDaysInPeriod})} \right\rceil$$
+One pure selector exports this integer (`dailyRequired`) to `Today`, `DSA`, and `Progress` simultaneously so no screen can ever display a different daily number.
 
-Every number shown on **`Today`**, **`DSA`**, and **`Progress`** comes from one pure function `computeAnalyticsSnapshot(canonicalPlan, userState, todayIst)`:
+### 8.3 Exact Conservative Forecast Specification (`src/domain/analytics/forecast.ts`)
+- **Observation Window:** Rolling **21 calendar days** ending on `todayIst` (`startWindow = max('2027-01-01', todayIst - 20 days)`).
+- **Minimum Usable Data Gate:** Forecast is computed **ONLY** when BOTH hold:
+  1. Elapsed roadmap calendar days `>= 14` (`todayIst >= '2027-01-14'`)
+  2. Distinct active study days (`>= 1` active completion log) inside the 21-day window `>= 7`.
+  - Otherwise displays: `"Insufficient study history for forecast (need >= 14 roadmap days elapsed and >= 7 active study days)."` Zero extrapolation from 1–2 sessions.
+- **Calendar-Day Velocity Formula:**
+  $$\text{calendarVelocity} = \frac{\sum \text{activeCompletedUnitsInWindow}}{\text{calendarDaysInWindow}}$$
+  Dividing strictly by **total calendar days in the window** (including missed/rest days) guarantees realistic conservative pacing.
+- **Projection & Boundary Cap:**
+  $$\text{daysRemainingEst} = \left\lceil \frac{\text{remainingUnits}}{\text{calendarVelocity}} \right\rceil, \quad \text{projectedDate} = \text{todayIst} + \text{daysRemainingEst}$$
+  - If `calendarVelocity === 0` or `projectedDate > '2027-08-31'`, **never display `projectedDate` as a valid planned milestone completion date**; display `"Exceeds Aug 31, 2027 roadmap at current 21-day pace (+X/day needed to finish on schedule)."`
 
-1. **DSA New Problems (`Jan–Jul`, target `450` canonical IDs):**
-   - **Source:** `logsByMonth` entries with `kind === "dsa_new"` OR `dsaProblems` entries whose canonical `problemId` is in the `450` list with `status in {"solved", "solved_hint"}` (reconciled without double-counting by deduplicating on canonical `problemId`).
-   - **Rule:** Re-solves (`kind === "dsa_resolve"`) NEVER increment `dsaNewCount`. Skipped tasks NEVER increment.
-2. **DSA Re-solves (Sunday `5/wk` + August `50` timed re-solves):**
-   - **Source:** `logsByMonth` entries with `kind === "dsa_resolve"`.
-   - **3-of-5 Sunday Re-solve Health Rule:** Checks the previous 4 completed Sundays + current week's Sunday goal (`5` problems/Sunday); tracks consecutive compliant Sundays (`>= 5` re-solves) vs `"3-of-5 rule"` adherence (`>= 3 of last 5` Sundays met).
-3. **Multi-Unit Task Completion:**
-   - A task with `targetUnits = 3` shows `{completedUnits} of {targetUnits} completed`. Task auto-transitions to `done` **only when** `completedUnits >= targetUnits`. Undo decrements or restores previous status cleanly.
-4. **Custom Tasks Isolation:**
-   - Tasks with `isCustom === true && !sourcePlanRef` appear in Today's completion check and study minutes, **never** in weekly/monthly roadmap `actual / target` denominators.
-5. **Weekly Progress (`Wk N`):**
-   - Weekly delta targets derived directly from canonical `Week N` minus `Week N-1` (or user `weeklyOverrides`):
-     - New DSA problems, Sunday re-solves (`5`), Dev lectures (`endLec - startLec + 1`), Core CS / LLD topics, SQL problems (`sqlN - sqlN_1`), Aptitude questions (`40`/`20`/`0`), Recordings (`daysInWeek`), Applications (`Wk N` target).
-6. **Synchronized Daily Catch-Up Pace (`Today` == `DSA` == `Progress`):**
-   - Let `plannedByToday = expectedCanonicalTotal(todayIst)` and `actual = dsaNewActual`.
-   - `deficit = max(0, plannedByToday - actual)`.
-   - Compute remaining target to the current active milestone / week end (over `remainingDaysInPeriod >= 1`):
-     $$\text{dailyRequired} = \left\lceil \frac{\text{periodTarget} - \text{actual}}{\text{remainingDaysInPeriod}} \right\rceil$$
-   - Because `Math.ceil` produces one shared integer across all selectors, **`Today` badge, `Today` DSA task target, `DSA` banner, and `Progress` catch-up card always display the exact same integer**.
-7. **Status Classification (Single Badge, Never Contradictory):**
-   - If `todayIst < '2027-01-01'` or active logged days `< 3`: `"Insufficient activity"` (or `"Pre-roadmap"` before Jan 1).
-   - Else if all scheduled non-skipped tasks on `todayIst` are `done` (`count > 0`): `"Done for today"`.
-   - Else let `adherencePct = actualToDate / max(1, plannedToDate) * 100`:
-     - `>= 90%`: `"On track"`
-     - `75% .. 89.9%`: `"Slightly behind"`
-     - `< 75%`: `"Behind schedule"`
-8. **Conservative Completion Forecast & Feasibility:**
-   - Only computed when `activeDays >= 14` (otherwise explicitly returns `"Forecast unavailable — need at least 14 active study days"`).
-   - Velocity = rolling 14-day mean (`actual14d / 14`), never single-day extrapolation.
-   - Forecast completion date is capped/flagged if projected past `2027-08-31` (`"At current pace, target extends past Aug 31, 2027 — switch to Recovery or increase weekly capacity"`).
-   - Feasibility compares required daily hours at current pace against configured `profile.weekdayMinutes / weekendMinutes` (respecting exam/internship mode).
-9. **Applications Stats (`ApplicationsPage` & `Progress`):**
-   - Computed strictly from `applications`: `thisWeekCount` (IST week), `totalCount`, `repliesCount` (`stage >= Assessment || replyReceived`), `assessmentsCount`, `interviewsCount`, `offersCount`, `dueFollowUpsCount` (`todayIst >= followUpDate && stage in {Applied, Referral requested}`), conversion % = `interviews / max(1, appliedAndBeyond)`. Never guessed or fabricated.
+### 8.4 Exact Application Statistics (`ApplicationsPage` & `Progress`)
+- Never compare categorical `stage` names numerically!
+- **`submittedApplications`** (Denominator): Count of applications where `appliedAtDate != null` (or explicit transition into `Applied`, `Referral requested`, `Assessment`, `Interview`, `Offer`, `Rejected`, or `Withdrawn` recorded by user action—excluding pre-application wishlist stages `To research`, `Interested`, `Preparing`).
+- **`repliesCount`**: Count of applications with explicit `replyReceived === true` (set automatically when user logs an interview/OA/recruiter reply timestamp or checks `Reply received`).
+- **`assessmentsCount`**, **`interviewsCount`**, **`offersCount`**: Counted strictly from explicit non-null event flags/timestamps (`assessmentAt`, `interviewAt`, `offerAt`).
+- **Conversion Rates:** Displayed with explicit numerator & denominator (`Reply rate = repliesCount / submittedApplications`, `Interview rate = interviewsCount / submittedApplications`, `Offer rate = offersCount / submittedApplications`; shows `"—"` if `submittedApplications === 0`).
 
 ---
 
-## 7. Deterministic `Smart Assign` Scheduling Algorithm
+## 9. Deterministic `Smart Assign` Scheduling Algorithm
 
-Module: `src/domain/scheduler/smartAssign.ts` (100% pure, deterministic given `(weekStartDate, canonicalWeek, planOverrides, existingDailyTasks, logsInWeek, profile, calendarEvents, lockedDays)`).
-
-### 7.1 Step-by-Step Execution
-1. **Resolve Day Capacity (`Mon..Sun` of target week, or today..Sunday):**
-   - Default weekday = `profile.weekdayMinutes` (`220m` = `3h 40m`), weekend = `profile.weekendMinutes` (`495m` = `8h 15m` source total).
-   - If `profile.internshipMode && date >= '2027-06-01'`: weekday = `60m`, weekend = `300m` (`15h/wk`).
-   - Check College Calendar (`Feb 4–6 Moonstone Fest`: `50%` light capacity; `Mar 1–7 MST-1` & `Apr 11–18 MST-2` & configured `May End-sem` window: exam mode = `1 DSA problem / day`, max `60m`, `0` new Dev).
-   - Check `blockedDates`: set capacity = `0m`.
-   - Enforce **`Sunday evening off`** (`profile.sundayEveningOff`): reserve evening buffer (`max capacity <= 65%` of full weekend budget by default, protecting rest/sleep).
-   - Subtract already-locked manual tasks (`locked === true`) from each day's remaining budget (`never` move or overwrite locked tasks).
-2. **Detect Multi-Day Gap / Restart Condition:**
-   - If the user has `>= 3` consecutive zero-log missed days immediately preceding `todayIst`, trigger **Calm Restart Mode** for Day 1 (`60%` of normal daily load, starting with 1 small win — re-solve or short lecture — instead of dumping a huge overdue stack). Surface a clear banner explaining the restart plan and offer recovery choices for older uncompleted work (`Compress into current week`, `Spread across next 2 weeks`, or `Archive unscheduled backlog`).
-3. **Compute Remaining Weekly Unassigned Pool (from single source truth):**
-   - For each roadmap category (`DSA Re-solve` -> `DSA New` -> `Dev` -> `Communication 3-min Recording` -> `Core CS / System Design` -> `SQL` -> `Aptitude` -> `Applications / Mocks`), compute `remainingUnits = max(0, weeklyTarget - alreadyDoneInWeek - alreadyLockedRemainingInWeek)`.
-4. **Order & Allocate Deterministically:**
-   - Respect **"Your day, in order" (`B040–B045`)**:
-     - Morning/Slot 1: Sunday `5` old re-solves (on Sun) or `1` warm-up re-solve.
-     - Slot 2: DSA new problems (grouped in manageable chunks `1..4`, never splitting one single problem across days, strictly respecting canonical sequence).
-     - Slot 3: Development lectures / project step (skipped automatically during `MST-1`, `MST-2`, `End-sem`).
-     - Slot 4: Daily Recording (`10m` slot — exact day's `B089` topic or `B090` rotation).
-     - Slot 5 (Day-affinity): `Core CS` prioritized `Mon/Wed` (+ weekend overflow), `Aptitude` prioritized `Tue/Thu/Sat`, `Applications / Outreach / Follow-ups` prioritized `Fri/Sat/Sun` (`B071` split: Fri apply, Sat outreach, Sun follow-ups/career pages).
-5. **Emit Proposal + Diagnostics (No Auto-Mutation):**
-   - Outputs `{ proposedByDate, warnings, overloadedDays, unplacedRemainder, rationalePerTask }`.
-   - Every proposed placement carries a deterministic explanation string (e.g., `"Scheduled Fri due to Fri Applications routine + 30m open capacity"`).
-   - User reviews visually in the `Smart Assign Preview` sheet, can drag/move between days, reduce minutes, or lock items, and clicks **`Approve & Apply`** -> commits atomically via `commitEngine` as a single `"smart_assign"` commit.
+Pure module `src/domain/scheduler/smartAssign.ts`:
+1. **Calendar Capacity Resolution per Day (`Asia/Kolkata`):**
+   - `Normal Weekday`: `profile.weekdayMinutes` (`220m` `[A]`). `Normal Weekend`: `profile.weekendMinutes` (`495m` `[A]`).
+   - `Internship Mode` (`>= Jun 1` or manual): `60m` weekday, `300m` weekend (`[A]`).
+   - `Moonstone Fest` (`Feb 4–6`): user-configurable Fest % (default `50%` `[C]`).
+   - `MST-1` (`Mar 1–7`) & `MST-2` (`Apr 11–18`): **Exam Daily Mode** (`[A]` `1 DSA problem / day`, default time budget `60m` `[C]`, `0` new Dev).
+   - `May End-sems` (configurable May exam range): **Exam Weekly Mode** (`[A]` **`5 DSA problems / week, 0 new Dev`**—never imposing MST's `1/day` daily schedule). Spreads those `5` weekly problems across open May days with explicit generated label.
+   - `Sunday Evening Off`: Weekend cap adjusted by configurable ceiling (default `65%` `[C]`).
+   - `Blocked Dates`: `0m`. Locked manual tasks stay untouched and subtract from that day's open budget.
+2. **Sunday Re-solve & 3-of-5 Recommendation:**
+   - Schedules `5` Sunday re-solves every Sunday (`[A]`). Checks previous Sunday's completion against `5`: if `< 3` were completed (`[B]`), surfaces an explicit, dismissible **2-Day New-Problem Pause Recommendation** with exact explanation (`"X of 5 Sunday re-solves completed (< 3); proposing 2 consolidation days before new DSA"`). User must explicitly accept or decline.
+3. **Calm Restart Mode (`>= 3` Missed Days):**
+   - Detects gap, proposes Day-1 gentle capacity (`60%` default `[C]`), avoids stacking giant overdue piles, offers clear recovery options (`Compress`, `Spread 2 weeks`, `Backlog`).
+4. **May–Aug Generated Weekly Breakdown Labelling:**
+   - Because DOCX has monthly (not weekly) targets for May–Aug, any weekly task breakdown generated by `Smart Assign` in May–Aug is tagged `allocationOrigin: "generated_from_monthly"` and visibly labelled **`Generated Weekly Allocation (from Monthly Target)`**.
+5. **Preview -> Adjust -> Explicit Approve:**
+   - Outputs `{ proposedByDate, warnings, overloadedDays, unplacedRemainder, rationalePerTask }`; only mutates DB when user clicks **`Approve & Apply`**.
 
 ---
 
-## 8. Comprehensive Testing & Verification Strategy
+## 10. Comprehensive Testing & Verification Strategy
 
-| Layer | Tooling | Coverage Scope & Verification Bar |
-|---|---|---|
-| **Domain Unit Tests** | **Vitest** | `istDate` (midnight IST transitions, Jan 1 / Feb 28 / Mar 31 / Apr 30 boundaries, pre/post roadmap), canonical seed parity (`450` unique + `50` Aug + `600` links + `122` recording topics), DSA new vs re-solve isolation, 3-of-5 Sunday rule, multi-unit tasks, conservative forecast (`<14` days -> unavailable), synchronized catch-up pace, `Smart Assign` determinism, fest/MST/end-sem/internship/blocked-day/gap-restart scheduling, overload warnings, export/import schema validation. |
-| **Integration Tests** | **Vitest + React Testing Library + In-Memory/Mock Adapter** | Complete UI -> `Repository` -> `commitEngine` flow: marking Done on `Today` updates `DSA` & `Progress` identically; timer stop pre-fills Quick Log & saves exactly once; Undo recomputes all metrics; restore appends new commit without losing forward state. |
-| **Firebase Security Rules Tests** | **Firebase Emulator Suite (`Auth + RTDB`)** | Automated `database.rules.test.ts`: unauthenticated denied; User B cannot read/write User A's path; User A cannot update/delete existing `/commits/$id` or `/snapshots/$id`; invalid `logsByMonth` payload rejected; missing arrays/objects handled gracefully. |
-| **End-to-End Browser Tests** | **Playwright (Chromium)** | Tested against live Vite dev/preview + Firebase Emulator at **`380×844`**, **`390×844`**, and **`1440×900`** in **both light and dark themes**: all 6 routes, zero console errors, zero horizontal overflow, full flows (`+ Task`, `Smart Assign` preview/adjust/apply, `Done`/`Skip`/`Undo`, Quick Log `Ctrl+K`, DSA filter/notes/timer + refresh persistence, >3h timer guard, Application stage transitions + templates using custom name & `2028`, Settings history diff preview & restore, JSON backup/restore). |
-| **Adversarial & Recovery Matrix** | **Vitest + Playwright** | Double-click Done/Save protection (no duplicate logs), offline queue disconnect + reconnect flush, mid-write page reload recovery, two-tab/device timer sync, empty Firebase snapshots (`undefined` lists/maps), 5 missed days restart scenario, exam week (`Mar 1–7`), all tasks done, overloaded schedule, repeated identical JSON import idempotency, 365-day synthetic dataset performance. |
+1. **Plan Parity Verification (`scripts/verify-plan-parity.mjs` + Vitest):** Parses `Plan, 2027.docx` directly and asserts 1-to-1 equality with `CANONICAL_PLAN` across all `450` new IDs, `50` Aug IDs, `600` hyperlinks, `17` weeks, `8` months, `122` recording topics, and `14`/`12`/`7`/`16`/`6` resource tables.
+2. **Domain Unit & Calculation Tests (`Vitest`):** IST midnight/month transitions, authoritative `WorkLog` isolation (DSA `"Solved"` without log `= 0` progress, skip `= 0`, re-solve != new), Undo `"active" -> "reverted"` & Restore projection reconciliation, Sunday `5`-target + `<3` pause trigger, May End-sem weekly `5/wk` vs MST `1/day`, `21`-day forecast (`<14` elapsed or `<7` active days gated), application reply & `submittedApplications` conversion math, deterministic `Smart Assign` (fest/MST/May/blocked/locked/overload/restart).
+3. **Timer Concurrency & Recovery Tests (`Vitest`):** Concurrent two-tab CAS `Start` (only 1 wins), stale-tab `revision` rejection on `Pause`/`Discard`, idempotent `Stop` with deterministic `stopLogId` creating `1` log on retry, `>3h` prompt, offline queue replay.
+4. **Firebase Emulator Security & Adversarial Rules Tests (`database.rules.test.ts`):** Cross-UID read/write denial, commit/snapshot overwrite & delete denial, `WorkLog` tampering denial (`durationMin` edit rejected, valid `active -> reverted` allowed once), broad `meta` arbitrary key write rejected (`$other: false`), malformed stage/kind/date/problemId rejected, empty Firebase node normalization (`undefined` lists/maps).
+5. **End-to-End Browser Verification (`Playwright Chromium`):** Verified at **`380×844`**, **`390×844`**, and **`1440×900`** in **light & dark themes** against Firebase Auth+RTDB Emulator covering mobile 5-tab `More` navigation, zero console errors, zero horizontal overflow, full execution, timer survival across refresh, history diff/restore, backup export/import, double clicks, 5 missed days, exam weeks, and 365-day synthetic scale.
