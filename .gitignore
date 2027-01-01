@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+
+# Production build & TS incremental cache
+dist/
+tsconfig.tsbuildinfo
+
+# Environment & private secrets (never ignore Plan, 2027.docx)
+.env
+.env.*
+*.local
+*.pem
+*.key
+*serviceAccount*.json
+*service-account*.json
+firebase-adminsdk*.json
+credentials*.json
+public/firebase-config.js
+
+# Platform & deployment artifacts
+.vercel/
+.DS_Store
+
+# Tests & generated reports
+test-results/
+playwright-report/
+blob-report/
+coverage/
+
+# Logs & temporary emulator files
+*.log
+npm-debug.log*
+database-debug.log
+ui-debug.log
+firestore-debug.log
