@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { CANONICAL_PLAN } from '../plan';
 import { Badge, Card } from '../ui/components/Primitives';
+import { PlanOverridesPanel } from './PlanOverridesPanel';
 
 type PlanTab =
   | 'overview'
@@ -9,7 +10,8 @@ type PlanTab =
   | 'core_design'
   | 'recording_apt'
   | 'outreach'
-  | 'notes';
+  | 'notes'
+  | 'personalize';
 
 const PLAN_TABS: { id: PlanTab; label: string }[] = [
   { id: 'overview', label: 'Overview & Calendar' },
@@ -18,7 +20,8 @@ const PLAN_TABS: { id: PlanTab; label: string }[] = [
   { id: 'core_design', label: 'Core CS & Design' },
   { id: 'recording_apt', label: 'Recording & Aptitude' },
   { id: 'outreach', label: 'Prep, Outreach & Skills' },
-  { id: 'notes', label: 'Source Discrepancies' }
+  { id: 'notes', label: 'Source Discrepancies' },
+  { id: 'personalize', label: 'Personalize Plan' }
 ];
 
 export const PlanPage: React.FC = () => {
@@ -831,6 +834,8 @@ export const PlanPage: React.FC = () => {
           </div>
         </Card>
       )}
+
+      {tab === 'personalize' && <PlanOverridesPanel />}
     </>
   );
 };
