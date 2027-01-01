@@ -69,6 +69,8 @@ export interface ExistingUnlockedAction {
 
 export interface ProposedTaskItem extends DailyTaskIntent {
   rationale: string;
+  existingMovedTaskId?: string;
+  originalDate?: string;
 }
 
 export interface SmartAssignProposal {
@@ -965,6 +967,8 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
           ? 'Generated Weekly Allocation (from Monthly Target)'
           : `Week ${weekNum ?? ''}`.trim(),
       rationale: `${c.rationaleBase} on ${chosenDay} (${cap.mode} mode, fits ${minutes}m in open budget)`,
+      ...(c.existingMovedTaskId ? { existingMovedTaskId: c.existingMovedTaskId } : {}),
+      ...(c.originalDate ? { originalDate: c.originalDate } : {}),
       createdAtMs: 0,
       updatedAtMs: 0
     };
