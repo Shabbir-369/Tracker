@@ -429,7 +429,16 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
   }
 
   for (const d of allPeriodDays) {
-    const tasks = Object.values(state.daily[d]?.tasks ?? {});
+    const tasks = Object.values(state.daily[d]?.tasks ?? {}).sort(
+      (a, b) => a.order - b.order || a.id.localeCompare(b.id)
+    );
+    const dayInfo = capacityByDate[d]!;
+    const evalRows: {
+      task: DailyTaskIntent;
+      remainingUnits: number;
+      remainingMin: number;
+    }[] = [];
+
     for (const t of tasks) {
       const comp = computeTaskCompletion(t, activeLogs);
       if (t.sourcePlanRef && comp.status === 'done') {
@@ -441,7 +450,6 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
         continue; // Past day within same week: its logs are counted in activeLogs already
       }
 
-      const dayInfo = capacityByDate[d]!;
       if (comp.status === 'done') {
         if (!t.locked) {
           existingUnlockedActions.push({
@@ -472,29 +480,39 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
         0,
         Math.round((t.estimatedMin * remainingUnits) / Math.max(1, t.targetUnits))
       );
+      evalRows.push({ task: t, remainingUnits, remainingMin });
+    }
 
-      if (t.locked) {
-        dayInfo.lockedUsedMin += remainingMin;
-        dayInfo.availableMin = dayInfo.baseBudgetMin - dayInfo.lockedUsedMin;
-        if (dayInfo.availableMin < 0) {
-          warnings.push(
-            `Day ${d} is overloaded by ${Math.abs(dayInfo.availableMin)} min due to locked task "${t.title}".`
-          );
-        }
-        if (t.sourcePlanRef) {
-          coveredRefs.add(t.sourcePlanRef);
-          refScheduledDate.set(t.sourcePlanRef, d);
-        }
-        if (!t.isCustom) {
-          retainedUnitsByCategory.set(
-            t.category,
-            (retainedUnitsByCategory.get(t.category) ?? 0) + remainingUnits
-          );
-        }
-        continue;
+    if (d < activeStartFloor) {
+      continue;
+    }
+
+    // Pass 1: Account for ALL locked tasks first so remaining capacity is strictly independent of insertion order
+    for (const { task: t, remainingUnits, remainingMin } of evalRows) {
+      if (!t.locked) continue;
+      dayInfo.lockedUsedMin += remainingMin;
+      dayInfo.availableMin =
+        dayInfo.baseBudgetMin - dayInfo.lockedUsedMin - dayInfo.retainedUnlockedMin - dayInfo.proposedMin;
+      if (dayInfo.availableMin < 0) {
+        warnings.push(
+          `Day ${d} is overloaded by ${Math.abs(dayInfo.availableMin)} min due to locked task "${t.title}".`
+        );
       }
+      if (t.sourcePlanRef) {
+        coveredRefs.add(t.sourcePlanRef);
+        refScheduledDate.set(t.sourcePlanRef, d);
+      }
+      if (!t.isCustom) {
+        retainedUnitsByCategory.set(
+          t.category,
+          (retainedUnitsByCategory.get(t.category) ?? 0) + remainingUnits
+        );
+      }
+    }
 
-      // Unlocked task evaluation: retain in place if valid day & capacity holds, otherwise propose moving cleanly
+    // Pass 2: Evaluate ALL unlocked tasks against locked-adjusted remaining capacity
+    for (const { task: t, remainingUnits, remainingMin } of evalRows) {
+      if (t.locked) continue;
       const dayDisallowedForExam =
         dayInfo.mode === 'blocked' ||
         ((dayInfo.mode === 'mst1' || dayInfo.mode === 'mst2' || dayInfo.mode === 'may_end_sem') &&
@@ -502,7 +520,8 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
 
       if (!dayDisallowedForExam && dayInfo.availableMin >= remainingMin) {
         dayInfo.retainedUnlockedMin += remainingMin;
-        dayInfo.availableMin -= remainingMin;
+        dayInfo.availableMin =
+          dayInfo.baseBudgetMin - dayInfo.lockedUsedMin - dayInfo.retainedUnlockedMin - dayInfo.proposedMin;
         if (t.sourcePlanRef) {
           coveredRefs.add(t.sourcePlanRef);
           refScheduledDate.set(t.sourcePlanRef, d);
@@ -559,6 +578,12 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
   for (const item of unlockedTasksToReschedule) {
     const ref = item.task.sourcePlanRef ?? item.task.id;
     coveredRefs.add(ref);
+    if (!item.task.isCustom) {
+      retainedUnitsByCategory.set(
+        item.task.category,
+        (retainedUnitsByCategory.get(item.task.category) ?? 0) + item.remainingUnits
+      );
+    }
     candidates.push({
       sourcePlanRef: ref,
       category: item.task.category,
@@ -835,7 +860,8 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
 
     const cap = capacityByDate[chosenDay]!;
     cap.proposedMin += minutes;
-    cap.availableMin -= minutes;
+    cap.availableMin =
+      cap.baseBudgetMin - cap.lockedUsedMin - cap.retainedUnlockedMin - cap.proposedMin;
 
     const task: ProposedTaskItem = {
       id: `smart-${chosenDay}-${c.sourcePlanRef}${sliceSuffix}`,
@@ -884,7 +910,7 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
           title: c.title,
           units: c.targetUnits,
           minutes: c.estimatedMin,
-          reason: `Prerequisite "${brokenDep}" could not be scheduled`
+          reason: `Prerequisite "${brokenDep}" could not be scheduled completely`
         });
         progressMade = true;
         break;
@@ -966,20 +992,22 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
           sliceIdx += 1;
         }
 
-        if (unitsLeft < c.targetUnits) {
+        if (unitsLeft === 0) {
           completedInRun.add(c.sourcePlanRef);
           if (latestDay) refScheduledDate.set(c.sourcePlanRef, latestDay);
-        }
-        if (unitsLeft > 0) {
+        } else {
+          failedRefs.add(c.sourcePlanRef);
           unplacedRemainder.push({
             sourcePlanRef: c.sourcePlanRef,
             category: c.category,
             title: c.title,
             units: unitsLeft,
             minutes: minutesLeft,
-            reason: `Only partial capacity available; ${unitsLeft} units (${minutesLeft}m) exceed remaining week budget`
+            reason:
+              unitsLeft === c.targetUnits
+                ? `Only partial capacity available; ${unitsLeft} units (${minutesLeft}m) exceed remaining week budget`
+                : `Partially scheduled (${c.targetUnits - unitsLeft}/${c.targetUnits} units); remaining ${unitsLeft} units (${minutesLeft}m) exceed remaining week budget`
           });
-          if (unitsLeft === c.targetUnits) failedRefs.add(c.sourcePlanRef);
         }
         break;
       }
