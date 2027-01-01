@@ -13,23 +13,29 @@ import { getAllActiveLogs } from '../logs/workLogEngine';
 import { computeDsaSummary, type DsaDomainSummary } from '../dsa/dsaDomain';
 import { computePerMetricForecast, type MetricForecastResult } from './forecast';
 
+export type WeeklyMetricKey =
+  | 'dsa_new'
+  | 'dsa_resolve'
+  | 'dev'
+  | 'sql'
+  | 'aptitude'
+  | 'app_activity';
+
+export interface MetricProgressCell {
+  metric: WeeklyMetricKey;
+  label: string;
+  unitLabel: string;
+  actual: number;
+  target: number;
+  remaining: number;
+  pct: number | null;
+}
+
 export interface WeeklyProgressSummary {
   weekNumber: number;
   startDate: string;
   endDate: string;
-  dsaNewTarget: number;
-  dsaNewActual: number;
-  sundayResolveTarget: number;
-  sundayResolveActual: number;
-  devTarget: number;
-  devActual: number;
-  sqlTarget: number;
-  sqlActual: number;
-  aptitudeTarget: number;
-  aptitudeActual: number;
-  applicationsTarget: number;
-  applicationsActual: number;
-  adherencePct: number;
+  metrics: Record<WeeklyMetricKey, MetricProgressCell>;
 }
 
 export interface MonthlyProgressSummary {
@@ -39,12 +45,20 @@ export interface MonthlyProgressSummary {
   milestone: string;
   dsaNewTargetCumulative: number | null;
   dsaNewActualCumulative: number;
+  dsaNewRemaining: number | null;
+  dsaNewPct: number | null;
   sqlTargetCumulative: number;
   sqlActualCumulative: number;
+  sqlRemaining: number;
+  sqlPct: number | null;
   aptitudeTargetCumulative: number;
   aptitudeActualCumulative: number;
+  aptitudeRemaining: number;
+  aptitudePct: number | null;
   mocksTargetCumulative: number;
   mocksActualCumulative: number;
+  mocksRemaining: number;
+  mocksPct: number | null;
 }
 
 export interface ApplicationStatsSummary {
@@ -60,10 +74,18 @@ export interface ApplicationStatsSummary {
   offerRatePct: number | null;
 }
 
+export interface FlaggedTwoWeekMetric {
+  metric: WeeklyMetricKey;
+  label: string;
+  unitLabel: string;
+  weeks: { weekNumber: number; actual: number; target: number; pct: number }[];
+  message: string;
+}
+
 export interface TwoWeekReviewRecommendation {
   triggered: boolean;
   thresholdPct: number;
-  evaluatedWeeks: { weekNumber: number; adherencePct: number }[];
+  flaggedMetrics: FlaggedTwoWeekMetric[];
   message: string | null;
 }
 
@@ -129,6 +151,25 @@ function parseWeeklyDevLectureCount(devText: string): number {
   return Number(m[2]) - Number(m[1]) + 1;
 }
 
+function makeMetricCell(
+  metric: WeeklyMetricKey,
+  label: string,
+  unitLabel: string,
+  actual: number,
+  target: number
+): MetricProgressCell {
+  const pct = target > 0 ? Math.round((actual / target) * 100) : null;
+  return {
+    metric,
+    label,
+    unitLabel,
+    actual,
+    target,
+    remaining: Math.max(0, target - actual),
+    pct
+  };
+}
+
 export function computeApplicationStats(
   applications: Record<string, ApplicationRecord>,
   weekStart?: string,
@@ -186,8 +227,8 @@ export function computeApplicationStats(
 }
 
 /**
- * Single source of truth analytics engine used across Today, DSA, Applications, and Progress.
- * All completion metrics derive strictly from authoritative active WorkLogs.
+ * Single source of truth analytics engine.
+ * Keeps every metric independent (no blended multi-unit score or adherence denominator).
  */
 export function computeAnalyticsSnapshot(
   canonicalPlan: CanonicalPlan,
@@ -224,7 +265,7 @@ export function computeAnalyticsSnapshot(
   }
   const activeStudyDaysTotal = Object.keys(activityByDate).length;
 
-  // Weekly progress across canonical Weeks 1–17 (independent of monthly totals)
+  // Weekly progress across canonical Weeks 1–17, strictly per-metric (zero blended denominator)
   const effectiveWeeks = getEffectiveWeeklyTargets(state.planOverrides);
   const weeklyProgress: WeeklyProgressSummary[] = effectiveWeeks.map((wk, idx) => {
     const prev = idx > 0 ? effectiveWeeks[idx - 1]! : null;
@@ -244,36 +285,36 @@ export function computeAnalyticsSnapshot(
     const aptitudeActual = sumActiveCategory(activeLogs, 'aptitude', bounds.startDate, bounds.endDate);
     const applicationsActual = sumActiveCategory(activeLogs, 'app_activity', bounds.startDate, bounds.endDate);
 
-    // Week adherence measures core weighted completion ratio cleanly against weekly plan units
-    const totalTarget =
-      dsaNewTarget + devTarget + sqlTarget + aptitudeTarget + applicationsTarget + sundayResolveTarget;
-    const cappedActual =
-      Math.min(dsaNewTarget, dsaNewActual) +
-      Math.min(devTarget, devActual) +
-      Math.min(sqlTarget, sqlActual) +
-      Math.min(aptitudeTarget, aptitudeActual) +
-      Math.min(applicationsTarget, applicationsActual) +
-      Math.min(sundayResolveTarget, sundayResolveActual);
-
-    const adherencePct = totalTarget > 0 ? Math.round((cappedActual / totalTarget) * 100) : 100;
-
     return {
       weekNumber: wk.weekNumber,
       startDate: bounds.startDate,
       endDate: bounds.endDate,
-      dsaNewTarget,
-      dsaNewActual,
-      sundayResolveTarget,
-      sundayResolveActual,
-      devTarget,
-      devActual,
-      sqlTarget,
-      sqlActual,
-      aptitudeTarget,
-      aptitudeActual,
-      applicationsTarget,
-      applicationsActual,
-      adherencePct
+      metrics: {
+        dsa_new: makeMetricCell('dsa_new', 'DSA New Problems', 'problems', dsaNewActual, dsaNewTarget),
+        dsa_resolve: makeMetricCell(
+          'dsa_resolve',
+          'Sunday Re-solves',
+          're-solves',
+          sundayResolveActual,
+          sundayResolveTarget
+        ),
+        dev: makeMetricCell('dev', 'Development Lectures', 'lectures', devActual, devTarget),
+        sql: makeMetricCell('sql', 'LeetCode SQL 50', 'problems', sqlActual, sqlTarget),
+        aptitude: makeMetricCell(
+          'aptitude',
+          'Aptitude Questions',
+          'questions',
+          aptitudeActual,
+          aptitudeTarget
+        ),
+        app_activity: makeMetricCell(
+          'app_activity',
+          'Applications',
+          'applications',
+          applicationsActual,
+          applicationsTarget
+        )
+      }
     };
   });
 
@@ -283,20 +324,55 @@ export function computeAnalyticsSnapshot(
       ? weeklyProgress[activeWeekWin.weekNumber - 1] ?? null
       : null;
 
-  // Two consecutive completed weeks < 80% review rule [B]
+  // Two consecutive completed weeks < 80% per INDIVIDUAL metric ([B], never blended)
   const completedWeeks = weeklyProgress.filter((w) => w.endDate < todayIst);
   const thresholdPct = state.planOverrides.statusThresholds.twoWeekReviewPct;
   const lastTwo = completedWeeks.slice(-2);
-  const twoWeekTriggered =
-    lastTwo.length === 2 && lastTwo.every((w) => w.adherencePct < thresholdPct);
+  const metricKeys: WeeklyMetricKey[] = [
+    'dsa_new',
+    'dsa_resolve',
+    'dev',
+    'sql',
+    'aptitude',
+    'app_activity'
+  ];
+
+  const flaggedMetrics: FlaggedTwoWeekMetric[] = [];
+  if (lastTwo.length === 2) {
+    const [w1, w2] = lastTwo as [WeeklyProgressSummary, WeeklyProgressSummary];
+    for (const key of metricKeys) {
+      const m1 = w1.metrics[key];
+      const m2 = w2.metrics[key];
+      if (
+        m1.target > 0 &&
+        m2.target > 0 &&
+        m1.pct !== null &&
+        m2.pct !== null &&
+        m1.pct < thresholdPct &&
+        m2.pct < thresholdPct
+      ) {
+        flaggedMetrics.push({
+          metric: key,
+          label: m1.label,
+          unitLabel: m1.unitLabel,
+          weeks: [
+            { weekNumber: w1.weekNumber, actual: m1.actual, target: m1.target, pct: m1.pct },
+            { weekNumber: w2.weekNumber, actual: m2.actual, target: m2.target, pct: m2.pct }
+          ],
+          message: `${m1.label} was below ${thresholdPct}% for 2 consecutive weeks (Wk ${w1.weekNumber}: ${m1.actual}/${m1.target} = ${m1.pct}%, Wk ${w2.weekNumber}: ${m2.actual}/${m2.target} = ${m2.pct}%).`
+        });
+      }
+    }
+  }
 
   const twoWeekReview: TwoWeekReviewRecommendation = {
-    triggered: twoWeekTriggered,
+    triggered: flaggedMetrics.length > 0,
     thresholdPct,
-    evaluatedWeeks: lastTwo.map((w) => ({ weekNumber: w.weekNumber, adherencePct: w.adherencePct })),
-    message: twoWeekTriggered
-      ? `Weekly adherence remained below ${thresholdPct}% for two consecutive weeks (Wk ${lastTwo[0]!.weekNumber}: ${lastTwo[0]!.adherencePct}%, Wk ${lastTwo[1]!.weekNumber}: ${lastTwo[1]!.adherencePct}%). Review your targets and identify any blocking factors.`
-      : null
+    flaggedMetrics,
+    message:
+      flaggedMetrics.length > 0
+        ? `Target review suggested: ${flaggedMetrics.map((f) => f.label).join(', ')} stayed below ${thresholdPct}% across two consecutive completed weeks. Identify blocking factors before adjusting targets.`
+        : null
   };
 
   // Monthly progress across Jan–Aug (independent of weekly table)
@@ -310,19 +386,33 @@ export function computeAnalyticsSnapshot(
         ? 450
         : null;
 
+    const dsaActual = sumActiveCategory(activeLogs, 'dsa_new', '2027-01-01', endDate, true);
+    const sqlActual = sumActiveCategory(activeLogs, 'sql', '2027-01-01', endDate);
+    const aptActual = sumActiveCategory(activeLogs, 'aptitude', '2027-01-01', endDate);
+    const mockActual = sumActiveCategory(activeLogs, 'mock', '2027-01-01', endDate);
+
     return {
       monthIndex: m.monthIndex,
       endOfMonth: m.endOfMonth,
       yearMonth: ym,
       milestone: m.milestone,
       dsaNewTargetCumulative: parsedDsa,
-      dsaNewActualCumulative: sumActiveCategory(activeLogs, 'dsa_new', '2027-01-01', endDate, true),
+      dsaNewActualCumulative: dsaActual,
+      dsaNewRemaining: parsedDsa !== null ? Math.max(0, parsedDsa - dsaActual) : null,
+      dsaNewPct: parsedDsa && parsedDsa > 0 ? Math.round((dsaActual / parsedDsa) * 100) : null,
       sqlTargetCumulative: m.sqlTotal,
-      sqlActualCumulative: sumActiveCategory(activeLogs, 'sql', '2027-01-01', endDate),
+      sqlActualCumulative: sqlActual,
+      sqlRemaining: Math.max(0, m.sqlTotal - sqlActual),
+      sqlPct: m.sqlTotal > 0 ? Math.round((sqlActual / m.sqlTotal) * 100) : null,
       aptitudeTargetCumulative: m.aptitudeCumulative,
-      aptitudeActualCumulative: sumActiveCategory(activeLogs, 'aptitude', '2027-01-01', endDate),
+      aptitudeActualCumulative: aptActual,
+      aptitudeRemaining: Math.max(0, m.aptitudeCumulative - aptActual),
+      aptitudePct:
+        m.aptitudeCumulative > 0 ? Math.round((aptActual / m.aptitudeCumulative) * 100) : null,
       mocksTargetCumulative: m.mocksCumulative,
-      mocksActualCumulative: sumActiveCategory(activeLogs, 'mock', '2027-01-01', endDate)
+      mocksActualCumulative: mockActual,
+      mocksRemaining: Math.max(0, m.mocksCumulative - mockActual),
+      mocksPct: m.mocksCumulative > 0 ? Math.round((mockActual / m.mocksCumulative) * 100) : null
     };
   });
 
@@ -342,7 +432,7 @@ export function computeAnalyticsSnapshot(
   const dailyCatchUpRequired =
     milestoneRemaining === 0 ? 0 : Math.ceil(milestoneRemaining / remainingDaysInMilestone);
 
-  // Today status badge
+  // Today status badge based directly on canonical DSA milestone pace
   const roadmapPhase = classifyRoadmapPhase(todayIst);
   const todayTasks = Object.values(state.daily[todayIst]?.tasks ?? {});
   const allTodayTasksDone =
@@ -362,8 +452,11 @@ export function computeAnalyticsSnapshot(
     status = 'Done for today';
   } else {
     const dayIdx = Math.max(1, diffDaysIst(todayIst, '2027-01-01') + 1);
-    const totalDaysToAug = diffDaysIst(milestoneEndDate, '2027-01-01') + 1;
-    const expectedDsa = Math.max(1, Math.round((milestoneDsaTarget * Math.min(dayIdx, totalDaysToAug)) / totalDaysToAug));
+    const totalDaysToMilestone = diffDaysIst(milestoneEndDate, '2027-01-01') + 1;
+    const expectedDsa = Math.max(
+      1,
+      Math.round((milestoneDsaTarget * Math.min(dayIdx, totalDaysToMilestone)) / totalDaysToMilestone)
+    );
     const pacePct = (dsaSummary.solvedNewCount / expectedDsa) * 100;
     const { onTrackMinPct, slightlyBehindMinPct } = state.planOverrides.statusThresholds;
     if (pacePct >= onTrackMinPct) status = 'On track';
@@ -393,7 +486,7 @@ export function computeAnalyticsSnapshot(
       metricId: 'sql',
       label: 'LeetCode SQL 50',
       kind: 'sql',
-      phaseStartDate: '2027-02-01', // Week 5 start in DOCX B027
+      phaseStartDate: '2027-02-01',
       targetTotal: 50,
       actualTotal: categoryTotals.sql,
       activeLogs,

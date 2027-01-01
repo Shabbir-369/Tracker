@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { createDefaultMutableState } from '../../data/bootstrap';
+import { createDefaultMutableState, createInitialAccountState, formatCommitId } from '../../data/bootstrap';
+import { validateBackupJson } from '../validation/schemas';
 import {
   assignDailyTaskIntent,
   computeTaskCompletion,
@@ -10,7 +11,7 @@ import {
   skipDailyTaskIntent
 } from './workLogEngine';
 
-describe('WorkLog Engine, Intent Separation & Projection Reconciliation', () => {
+describe('WorkLog Engine, Cross-Record Validation & Projection Reconciliation', () => {
   it('supports manual task assignment without any completion log', () => {
     const state = createDefaultMutableState(1798761600000);
     const { task, nextDaily } = assignDailyTaskIntent(
@@ -37,7 +38,7 @@ describe('WorkLog Engine, Intent Separation & Projection Reconciliation', () => 
     expect(comp.status).toBe('todo');
   });
 
-  it('tracks multi-unit partial completion (1 of 3 -> done at 3 of 3) and multiple logs on one problem', () => {
+  it('tracks multiple logs linked to one task & multiple logs on one DSA problem', () => {
     let state = createDefaultMutableState(1798761600000);
     const assigned = assignDailyTaskIntent(
       state.daily,
@@ -80,7 +81,6 @@ describe('WorkLog Engine, Intent Separation & Projection Reconciliation', () => 
     expect(comp.completedUnits).toBe(1);
     expect(comp.status).toBe('in_progress');
 
-    // Add 2 more units via separate logs (including a second session on lc-1 as dsa_resolve)
     const log2 = createWorkLogMutation(
       state,
       {
@@ -124,15 +124,15 @@ describe('WorkLog Engine, Intent Separation & Projection Reconciliation', () => 
     expect(state.dsaProblems['lc-1']?.cachedTotalMinutes).toBe(40);
   });
 
-  it('never counts skipped tasks as completed work', () => {
-    const state = createDefaultMutableState(100);
+  it('rejects real invalid calendar dates, orphaned taskId, mismatched task/category, and conflicting duplicate mutationIds', () => {
+    let state = createDefaultMutableState(100);
     const assigned = assignDailyTaskIntent(
       state.daily,
       '2027-01-15',
       {
-        id: 'task-skip',
+        id: 'dev-task-1',
         category: 'dev',
-        title: 'Dev Lecture',
+        title: 'Build Auth UI',
         estimatedMin: 60,
         targetUnits: 1,
         priority: 'medium',
@@ -141,15 +141,114 @@ describe('WorkLog Engine, Intent Separation & Projection Reconciliation', () => 
       },
       100
     );
-    const skipped = skipDailyTaskIntent(assigned.nextDaily, '2027-01-15', 'task-skip', 'Busy', 200);
-    const comp = computeTaskCompletion(skipped.nextDaily['2027-01-15']!.tasks['task-skip']!, []);
-    expect(comp.status).toBe('skipped');
-    expect(comp.completedUnits).toBe(0);
+    state = { ...state, daily: assigned.nextDaily };
+
+    // Real invalid Gregorian dates (2027 is NOT a leap year; Apr has 30 days; month 13 invalid)
+    for (const badDate of ['2027-02-29', '2027-04-31', '2027-13-01']) {
+      expect(() =>
+        createWorkLogMutation(
+          state,
+          {
+            id: `bad-${badDate}`,
+            kind: 'dsa_new',
+            date: badDate,
+            durationMin: 10,
+            units: 1,
+            clientMutationId: `mut-${badDate}`
+          },
+          200
+        )
+      ).toThrow(/Invalid WorkLog calendar date/);
+    }
+
+    // Orphaned taskId rejected
+    expect(() =>
+      createWorkLogMutation(
+        state,
+        {
+          id: 'orphan-1',
+          kind: 'dsa_new',
+          date: '2027-01-15',
+          durationMin: 20,
+          units: 1,
+          taskId: 'nonexistent-task-id',
+          clientMutationId: 'mut-orphan'
+        },
+        300
+      )
+    ).toThrow(/Orphaned WorkLog task reference/);
+
+    // Task category mismatch (task is 'dev', log claims 'dsa_new') rejected
+    expect(() =>
+      createWorkLogMutation(
+        state,
+        {
+          id: 'mismatch-1',
+          kind: 'dsa_new',
+          date: '2027-01-15',
+          durationMin: 20,
+          units: 1,
+          taskId: 'dev-task-1',
+          clientMutationId: 'mut-mismatch'
+        },
+        350
+      )
+    ).toThrow(/Inconsistent WorkLog category/);
+
+    // Valid log + conflicting duplicate mutationId check
+    const valid = createWorkLogMutation(
+      state,
+      {
+        id: 'dev-log-1',
+        kind: 'dev',
+        date: '2027-01-15',
+        durationMin: 45,
+        units: 1,
+        taskId: 'dev-task-1',
+        clientMutationId: 'mut-dev-same'
+      },
+      400
+    );
+    state = { ...state, logsByMonth: valid.nextLogsByMonth };
+
+    // Exact same retry -> deduplicated
+    expect(
+      createWorkLogMutation(
+        state,
+        {
+          id: 'dev-log-ignored',
+          kind: 'dev',
+          date: '2027-01-15',
+          durationMin: 45,
+          units: 1,
+          taskId: 'dev-task-1',
+          clientMutationId: 'mut-dev-same'
+        },
+        410
+      ).deduplicated
+    ).toBe(true);
+
+    // Same clientMutationId with different units/duration -> Conflicting error!
+    expect(() =>
+      createWorkLogMutation(
+        state,
+        {
+          id: 'dev-log-conflict',
+          kind: 'dev',
+          date: '2027-01-15',
+          durationMin: 90,
+          units: 2,
+          taskId: 'dev-task-1',
+          clientMutationId: 'mut-dev-same'
+        },
+        420
+      )
+    ).toThrow(/Conflicting duplicate clientMutationId/);
   });
 
-  it('supports safe Undo, idempotent second Undo, duplicate mutationId, and strips unlogged metadata on reconcile', () => {
+  it('reconciles projections accurately after several undos and rejects invalid cross-references in backups', () => {
     let state = createDefaultMutableState(100);
-    const res1 = createWorkLogMutation(
+    const l1 = createWorkLogMutation(
       state,
       {
         id: 'l1',
@@ -158,72 +257,96 @@ describe('WorkLog Engine, Intent Separation & Projection Reconciliation', () => 
         durationMin: 20,
         units: 1,
         problemId: 'lc-493',
-        clientMutationId: 'mut-same'
+        clientMutationId: 'm1'
       },
       200
     );
-    state = { ...state, logsByMonth: res1.nextLogsByMonth, dsaProblems: res1.nextDsaProblems };
+    state = { ...state, logsByMonth: l1.nextLogsByMonth, dsaProblems: l1.nextDsaProblems };
 
-    // Duplicate mutationId deduplicates cleanly
-    const dup = createWorkLogMutation(
+    const l2 = createWorkLogMutation(
       state,
       {
-        id: 'l1-other-id',
+        id: 'l2',
         kind: 'dsa_new',
-        date: '2027-01-05',
-        durationMin: 20,
+        date: '2027-01-06',
+        durationMin: 30,
+        units: 1,
+        problemId: 'lc-410',
+        clientMutationId: 'm2'
+      },
+      250
+    );
+    state = { ...state, logsByMonth: l2.nextLogsByMonth, dsaProblems: l2.nextDsaProblems };
+
+    const l3 = createWorkLogMutation(
+      state,
+      {
+        id: 'l3',
+        kind: 'dsa_resolve',
+        date: '2027-01-12',
+        durationMin: 15,
         units: 1,
         problemId: 'lc-493',
-        clientMutationId: 'mut-same'
+        clientMutationId: 'm3'
       },
-      210
+      300
     );
-    expect(dup.deduplicated).toBe(true);
+    state = { ...state, logsByMonth: l3.nextLogsByMonth, dsaProblems: l3.nextDsaProblems };
 
-    // Undo once
-    const rev1 = revertWorkLogMutation(state, '2027-01', 'l1', 'c-000002-undo1234', 300);
-    expect(rev1.alreadyReverted).toBe(false);
-    expect(rev1.revertedLog.status).toBe('reverted');
-    expect(rev1.nextDsaProblems['lc-493']?.cachedStatusFromLogs).toBe('not_touched');
+    // Revert l1 and l3, leaving ONLY l2 active
+    const r1 = revertWorkLogMutation(state, '2027-01', 'l1', formatCommitId(2, 'u100'), 400);
+    state = { ...state, logsByMonth: r1.nextLogsByMonth, dsaProblems: r1.nextDsaProblems };
+    const r3 = revertWorkLogMutation(state, '2027-01', 'l3', formatCommitId(3, 'u200'), 500);
+    state = { ...state, logsByMonth: r3.nextLogsByMonth, dsaProblems: r3.nextDsaProblems };
 
-    state = { ...state, logsByMonth: rev1.nextLogsByMonth, dsaProblems: rev1.nextDsaProblems };
+    // Idempotent double undo on l1
+    expect(revertWorkLogMutation(state, '2027-01', 'l1', formatCommitId(4, 'u300'), 510).alreadyReverted).toBe(true);
 
-    // Undo twice -> idempotent no-op
-    const rev2 = revertWorkLogMutation(state, '2027-01', 'l1', 'c-000003-undo5678', 400);
-    expect(rev2.alreadyReverted).toBe(true);
+    const reconciled = reconcileDsaProjectionsFromLogs(getAllActiveLogs(state.logsByMonth), state.dsaProblems, 600);
+    expect(reconciled['lc-493']?.cachedStatusFromLogs).toBe('not_touched');
+    expect(reconciled['lc-493']?.cachedResolveCount).toBe(0);
+    expect(reconciled['lc-493']?.cachedTotalMinutes).toBe(0);
+    expect(reconciled['lc-410']?.cachedStatusFromLogs).toBe('solved');
 
-    // Inject fake unlogged "solved" projection into metadata -> reconcile restores true 'not_touched'
-    const fakeCorruptedMeta = {
-      ...state.dsaProblems,
-      'lc-999': {
-        problemId: 'lc-999',
-        notes: 'Keep my notes',
-        cachedStatusFromLogs: 'solved' as const,
-        updatedAtMs: 500
+    // Invalid backup cross-reference (WorkLog referencing missing taskId & skipped task check)
+    const badBackup = createInitialAccountState(1000);
+    badBackup.logsByMonth['2027-01'] = {
+      orphanLog: {
+        id: 'orphanLog',
+        kind: 'dsa_new',
+        date: '2027-01-10',
+        durationMin: 20,
+        units: 1,
+        status: 'active',
+        taskId: 'missing-task-in-daily',
+        clientMutationId: 'm-orphan',
+        createdAtMs: 1000
       }
     };
-    const reconciled = reconcileDsaProjectionsFromLogs(
-      getAllActiveLogs(state.logsByMonth),
-      fakeCorruptedMeta,
-      600
-    );
-    expect(reconciled['lc-999']?.notes).toBe('Keep my notes');
-    expect(reconciled['lc-999']?.cachedStatusFromLogs).toBe('not_touched');
+    const res = validateBackupJson(JSON.stringify(badBackup));
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toMatch(/Orphaned WorkLog/);
+    }
 
-    // Invalid WorkLog rejected
-    expect(() =>
-      createWorkLogMutation(
-        state,
-        {
-          id: 'bad-log',
-          kind: 'dsa_new',
-          date: 'bad-date',
-          durationMin: 10,
-          units: 1,
-          clientMutationId: 'mut-bad'
-        },
-        700
-      )
-    ).toThrow(/Invalid WorkLog date/);
+    // Skipped task yields 0 completed units
+    const skState = createDefaultMutableState(100);
+    const asgn = assignDailyTaskIntent(
+      skState.daily,
+      '2027-01-15',
+      {
+        id: 'ts',
+        category: 'dev',
+        title: 'Skip',
+        estimatedMin: 30,
+        targetUnits: 1,
+        priority: 'low',
+        isCustom: false,
+        allocationOrigin: 'manual'
+      },
+      100
+    );
+    const skipped = skipDailyTaskIntent(asgn.nextDaily, '2027-01-15', 'ts', 'Busy', 200);
+    expect(computeTaskCompletion(skipped.nextDaily['2027-01-15']!.tasks['ts']!, []).completedUnits).toBe(0);
   });
 });

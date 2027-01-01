@@ -5,8 +5,8 @@ import { createWorkLogMutation } from '../logs/workLogEngine';
 import { computeAnalyticsSnapshot } from './metrics';
 import { computePerMetricForecast } from './forecast';
 
-describe('Unified Analytics, Per-Metric Forecasts & Application Stats', () => {
-  it('computes weekly/monthly progress, synchronized catch-up pace, and ignores unlogged Solved tags & custom todos', () => {
+describe('Unified Per-Metric Analytics, Forecasts & Application Stats', () => {
+  it('computes independent weekly/monthly metrics, synchronized catch-up pace, and excludes unlogged tags & custom todos', () => {
     let state = createDefaultMutableState(100);
     // Inject fake unlogged solved problem -> must count as 0!
     state.dsaProblems['lc-1'] = {
@@ -15,7 +15,6 @@ describe('Unified Analytics, Per-Metric Forecasts & Application Stats', () => {
       updatedAtMs: 100
     };
 
-    // Log 10 distinct new DSA problems + 2 custom todos in Jan 1..15
     for (let i = 0; i < 10; i++) {
       const p = CANONICAL_PLAN.dsa.newProblems[i]!;
       const res = createWorkLogMutation(
@@ -49,26 +48,100 @@ describe('Unified Analytics, Per-Metric Forecasts & Application Stats', () => {
     state = { ...state, logsByMonth: customRes.nextLogsByMonth };
 
     const snap = computeAnalyticsSnapshot(CANONICAL_PLAN, state, '2027-01-15');
-    expect(snap.dsa.solvedNewCount).toBe(10); // Fake lc-1 not counted; custom 5 not counted
+    expect(snap.dsa.solvedNewCount).toBe(10);
     expect(snap.nextMilestone.dsaTarget).toBe(74);
     expect(snap.nextMilestone.remaining).toBe(64);
-    // Jan 15..31 = 17 days inclusive; ceil(64 / 17) = 4
     expect(snap.nextMilestone.dailyCatchUpRequired).toBe(4);
-    expect(snap.weeklyProgress[0]?.dsaNewTarget).toBe(23);
-    expect(snap.weeklyProgress[0]?.dsaNewActual).toBe(10);
+    expect(snap.weeklyProgress[0]?.metrics.dsa_new.target).toBe(23);
+    expect(snap.weeklyProgress[0]?.metrics.dsa_new.actual).toBe(10);
+    expect(snap.weeklyProgress[0]?.metrics.dsa_new.pct).toBe(43);
+    // Notice SQL target in Week 1 is 0 -> pct is null (never mixed or inflated)
+    expect(snap.weeklyProgress[0]?.metrics.sql.target).toBe(0);
+    expect(snap.weeklyProgress[0]?.metrics.sql.pct).toBeNull();
   });
 
-  it('triggers two-week < 80% target review suggestion [B] without modifying saved plan', () => {
-    const state = createDefaultMutableState(100); // 0 logs in Wk 1 and Wk 2
-    const snap = computeAnalyticsSnapshot(CANONICAL_PLAN, state, '2027-01-20');
+  it('prevents 100% Aptitude or Dev progress from concealing < 80% DSA progress across two consecutive weeks', () => {
+    let state = createDefaultMutableState(100);
+
+    // Complete 100% of Dev & Aptitude in Wk 1 (Jan 1-10) and Wk 2 (Jan 11-17),
+    // but only 5/23 DSA in Wk 1 (22%) and 4/18 DSA in Wk 2 (22%), and 0/5 Re-solves in both!
+    const dev1 = createWorkLogMutation(
+      state,
+      { id: 'd1', kind: 'dev', date: '2027-01-05', durationMin: 120, units: 9, clientMutationId: 'md1' },
+      10
+    );
+    state = { ...state, logsByMonth: dev1.nextLogsByMonth };
+    const dev2 = createWorkLogMutation(
+      state,
+      { id: 'd2', kind: 'dev', date: '2027-01-14', durationMin: 120, units: 8, clientMutationId: 'md2' },
+      20
+    );
+    state = { ...state, logsByMonth: dev2.nextLogsByMonth };
+    const apt1 = createWorkLogMutation(
+      state,
+      { id: 'a1', kind: 'aptitude', date: '2027-01-06', durationMin: 90, units: 40, clientMutationId: 'ma1' },
+      30
+    );
+    state = { ...state, logsByMonth: apt1.nextLogsByMonth };
+    const apt2 = createWorkLogMutation(
+      state,
+      { id: 'a2', kind: 'aptitude', date: '2027-01-15', durationMin: 90, units: 40, clientMutationId: 'ma2' },
+      40
+    );
+    state = { ...state, logsByMonth: apt2.nextLogsByMonth };
+
+    for (let i = 0; i < 5; i++) {
+      const r = createWorkLogMutation(
+        state,
+        {
+          id: `dsa-w1-${i}`,
+          kind: 'dsa_new',
+          date: '2027-01-07',
+          durationMin: 20,
+          units: 1,
+          problemId: CANONICAL_PLAN.dsa.newProblems[i]!.id,
+          clientMutationId: `mw1-${i}`
+        },
+        50 + i
+      );
+      state = { ...state, logsByMonth: r.nextLogsByMonth };
+    }
+    for (let i = 5; i < 9; i++) {
+      const r = createWorkLogMutation(
+        state,
+        {
+          id: `dsa-w2-${i}`,
+          kind: 'dsa_new',
+          date: '2027-01-14',
+          durationMin: 20,
+          units: 1,
+          problemId: CANONICAL_PLAN.dsa.newProblems[i]!.id,
+          clientMutationId: `mw2-${i}`
+        },
+        70 + i
+      );
+      state = { ...state, logsByMonth: r.nextLogsByMonth };
+    }
+
+    const snap = computeAnalyticsSnapshot(CANONICAL_PLAN, state, '2027-01-19');
     expect(snap.twoWeekReview.triggered).toBe(true);
-    expect(snap.twoWeekReview.evaluatedWeeks).toEqual([
-      { weekNumber: 1, adherencePct: 0 },
-      { weekNumber: 2, adherencePct: 0 }
+
+    const flaggedKeys = snap.twoWeekReview.flaggedMetrics.map((m) => m.metric);
+    expect(flaggedKeys).toContain('dsa_new');
+    expect(flaggedKeys).toContain('dsa_resolve');
+    expect(flaggedKeys).not.toContain('dev');
+    expect(flaggedKeys).not.toContain('aptitude');
+
+    const dsaFlag = snap.twoWeekReview.flaggedMetrics.find((m) => m.metric === 'dsa_new')!;
+    expect(dsaFlag.weeks).toEqual([
+      { weekNumber: 1, actual: 5, target: 23, pct: 22 },
+      { weekNumber: 2, actual: 4, target: 18, pct: 22 }
     ]);
+    expect(dsaFlag.message).toContain('5/23');
+    expect(dsaFlag.message).toContain('4/18');
   });
 
-  it('computes per-metric 21-day forecasts independently (DSA activity never unlocks SQL forecast) and caps past Aug 31', () => {
+  it('computes per-metric 21-day forecasts independently and caps past Aug 31', () => {
     const dsaLogs = Array.from({ length: 10 }, (_, i) => ({
       id: `l-${i}`,
       kind: 'dsa_new' as const,
@@ -81,7 +154,6 @@ describe('Unified Analytics, Per-Metric Forecasts & Application Stats', () => {
       createdAtMs: 100 + i
     }));
 
-    // On Feb 14: 14 days elapsed in SQL phase (started Feb 1), 10 DSA study days, 0 SQL study days
     const sqlForecast = computePerMetricForecast({
       metricId: 'sql',
       label: 'LeetCode SQL 50',
@@ -97,7 +169,6 @@ describe('Unified Analytics, Per-Metric Forecasts & Application Stats', () => {
     expect(sqlForecast.eligible).toBe(false);
     expect(sqlForecast.activeStudyDaysInWindow).toBe(0);
 
-    // DSA slow pace: 10 problems over 21 days from 2027-01-25..2027-02-14 -> 440 left at 0.476/day -> way past Aug 31
     const dsaSlow = computePerMetricForecast({
       metricId: 'dsa_new',
       label: 'DSA',
@@ -154,7 +225,7 @@ describe('Unified Analytics, Per-Metric Forecasts & Application Stats', () => {
 
     const snap = computeAnalyticsSnapshot(CANONICAL_PLAN, state, '2027-01-15');
     expect(snap.applications.totalCount).toBe(3);
-    expect(snap.applications.submittedApplications).toBe(2); // To research excluded
+    expect(snap.applications.submittedApplications).toBe(2);
     expect(snap.applications.repliesCount).toBe(1);
     expect(snap.applications.interviewsCount).toBe(1);
     expect(snap.applications.replyRatePct).toBe(50);

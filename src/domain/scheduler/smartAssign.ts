@@ -1,10 +1,11 @@
 import type { CanonicalPlan } from '../../plan/canonicalPlan.types';
-import { getEffectiveWeeklyTargets } from '../../plan';
+import { getEffectiveMonthlyTargets, getEffectiveWeeklyTargets } from '../../plan';
 import type {
   AccountMutableState,
   AllocationOrigin,
   DailyTaskIntent,
-  WorkCategory
+  WorkCategory,
+  WorkLog
 } from '../models';
 import {
   addDaysIst,
@@ -14,6 +15,7 @@ import {
   getDayCalendarMode,
   getDaysInRangeIst,
   getIstDayOfWeek,
+  getMonthBounds,
   isSundayIst,
   isWeekendIst,
   ROADMAP_END,
@@ -29,6 +31,21 @@ export interface SmartAssignInput {
   todayIst: string;
   weekStartDate?: string;
   acceptTwoDayPauseRecommendation?: boolean;
+  extraCandidates?: PoolCandidateInput[];
+}
+
+export interface PoolCandidateInput {
+  sourcePlanRef: string;
+  category: WorkCategory;
+  title: string;
+  estimatedMin: number;
+  targetUnits: number;
+  priority: 'low' | 'medium' | 'high';
+  allocationOrigin?: AllocationOrigin;
+  preferredDayOfWeek?: number[];
+  disallowedDuringExams?: boolean;
+  dependsOnRefs?: string[];
+  rationale?: string;
 }
 
 export interface DayCapacityInfo {
@@ -36,7 +53,18 @@ export interface DayCapacityInfo {
   mode: CalendarDayMode;
   baseBudgetMin: number;
   lockedUsedMin: number;
+  retainedUnlockedMin: number;
+  proposedMin: number;
   availableMin: number;
+}
+
+export interface ExistingUnlockedAction {
+  taskId: string;
+  originalDate: string;
+  title: string;
+  action: 'retained' | 'moved' | 'skipped_by_user' | 'already_done';
+  targetDate?: string;
+  reason: string;
 }
 
 export interface ProposedTaskItem extends DailyTaskIntent {
@@ -46,6 +74,7 @@ export interface ProposedTaskItem extends DailyTaskIntent {
 export interface SmartAssignProposal {
   weekNumber: number | null;
   isCanonicalWeeklyTablePeriod: boolean;
+  periodStartDate: string;
   startDate: string;
   endDate: string;
   isCalmRestart: boolean;
@@ -54,12 +83,20 @@ export interface SmartAssignProposal {
   sundayPauseExplanation: string | null;
   capacityByDate: Record<string, DayCapacityInfo>;
   proposedByDate: Record<string, ProposedTaskItem[]>;
+  existingUnlockedActions: ExistingUnlockedAction[];
   overloadedDays: string[];
-  unplacedRemainder: { category: WorkCategory; title: string; units: number; minutes: number; reason: string }[];
+  unplacedRemainder: {
+    sourcePlanRef: string;
+    category: WorkCategory;
+    title: string;
+    units: number;
+    minutes: number;
+    reason: string;
+  }[];
   warnings: string[];
 }
 
-interface PoolCandidate {
+interface InternalCandidate {
   sourcePlanRef: string;
   category: WorkCategory;
   title: string;
@@ -69,8 +106,16 @@ interface PoolCandidate {
   allocationOrigin: AllocationOrigin;
   preferredDayOfWeek?: number[];
   disallowedDuringExams?: boolean;
+  dependsOnRefs: string[];
   rationaleBase: string;
+  existingMovedTaskId?: string;
 }
+
+const PRIORITY_RANK: Record<'high' | 'medium' | 'low', number> = {
+  high: 0,
+  medium: 1,
+  low: 2
+};
 
 function resolveDayBudgetMinutes(
   dateStr: string,
@@ -97,7 +142,7 @@ function resolveDayBudgetMinutes(
   } else if (mode === 'mst1' || mode === 'mst2') {
     budgetMin = Math.min(budgetMin, cal.mstDailyCapMin);
   } else if (mode === 'may_end_sem') {
-    // [A] May End-sems = 5 DSA/wk, 0 new dev — conservative weekly exam envelope
+    // [A] May End-sems = 5 DSA/wk, 0 new dev — conservative weekly exam envelope (never MST 1/day)
     budgetMin = Math.min(budgetMin, 90);
   }
 
@@ -113,97 +158,223 @@ function resolveDayBudgetMinutes(
   return { mode, budgetMin: Math.max(0, budgetMin) };
 }
 
-function getMonthlyBaselinePoolForPostWeek17(
-  dateStr: string,
+function buildPostWeek17MonthlyCandidates(
+  periodStartDate: string,
   state: AccountMutableState,
   canonicalPlan: CanonicalPlan,
-  mayModeActive: boolean
-): PoolCandidate[] {
-  const monthIdx = Math.min(8, Math.max(5, Number(dateStr.slice(5, 7))));
-  const monthTarget = canonicalPlan.monthlyTargets[monthIdx - 1];
-  const prevMonthTarget = monthIdx > 1 ? canonicalPlan.monthlyTargets[monthIdx - 2] : null;
+  activeLogs: readonly WorkLog[],
+  mayModeActive: boolean,
+  alreadyCoveredUnitsFn: (kind: WorkCategory) => number
+): InternalCandidate[] {
+  const monthIdx = Math.min(8, Math.max(5, Number(periodStartDate.slice(5, 7))));
+  const ym = `2027-${String(monthIdx).padStart(2, '0')}`;
+  const { startDate: monthStart, endDate: monthEnd } = getMonthBounds(ym);
+
+  const effectiveMonths = getEffectiveMonthlyTargets(state.planOverrides);
+  const monthTarget = effectiveMonths[monthIdx - 1];
+  const prevMonth = monthIdx > 1 ? effectiveMonths[monthIdx - 2] : null;
   const origin: AllocationOrigin = 'generated_from_monthly';
-  const labelPrefix = 'Generated Weekly Allocation (from Monthly Target)';
+  const prefix = 'Generated Weekly Allocation (from Monthly Target)';
 
-  const items: PoolCandidate[] = [];
+  // Remaining weeks in this month including current week (min 1)
+  const remainingMonthDays = Math.max(1, getDaysInRangeIst(periodStartDate, monthEnd).length);
+  const remainingWeeksInMonth = Math.max(1, Math.ceil(remainingMonthDays / 7));
 
+  const loggedInMonth = (kind: WorkCategory, distinctProblem = false): number => {
+    const filtered = activeLogs.filter(
+      (l) => l.status === 'active' && l.kind === kind && l.date >= monthStart && l.date <= monthEnd && l.units > 0
+    );
+    if (distinctProblem) return new Set(filtered.map((l) => l.problemId ?? l.id)).size;
+    return filtered.reduce((acc, l) => acc + l.units, 0);
+  };
+
+  const candidates: InternalCandidate[] = [];
+
+  // 1. DSA New (May–Jul) OR Aug 50 Timed Re-solves
   if (monthIdx === 5 || mayModeActive) {
-    // [A] May End-sems explicitly preserves 5 DSA problems/week and 0 new Development!
-    items.push({
-      sourcePlanRef: `month-5-may-dsa`,
-      category: 'dsa_new',
-      title: `${labelPrefix}: May End-sems 5 DSA problems (week total)`,
-      estimatedMin: 150,
-      targetUnits: 5,
-      priority: 'high',
-      allocationOrigin: origin,
-      rationaleBase: 'Preserves May End-sems rule: 5 DSA problems per week, zero new development'
-    });
+    // [A] May End-sems strictly 5 DSA/week, zero new Development
+    const dsaNeed = Math.max(0, 5 - alreadyCoveredUnitsFn('dsa_new'));
+    if (dsaNeed > 0) {
+      candidates.push({
+        sourcePlanRef: `month-5-may-dsa`,
+        category: 'dsa_new',
+        title: `${prefix}: May End-sems DSA (${dsaNeed} problems)`,
+        estimatedMin: dsaNeed * 30,
+        targetUnits: dsaNeed,
+        priority: 'high',
+        allocationOrigin: origin,
+        dependsOnRefs: [],
+        rationaleBase: 'Preserves May End-sems rule: 5 DSA problems/week total, zero new development'
+      });
+    }
   } else if (monthIdx === 8) {
-    items.push({
-      sourcePlanRef: `month-8-aug-resolves`,
-      category: 'dsa_resolve',
-      title: `${labelPrefix}: August timed re-solves (weekly slice)`,
-      estimatedMin: 240,
-      targetUnits: 12,
-      priority: 'high',
-      allocationOrigin: origin,
-      rationaleBase: 'Derived weekly slice from August 50 timed re-solves target'
-    });
+    // August: 50 timed re-solves (distinct from 450 unique new problems)
+    const augDone = loggedInMonth('dsa_resolve');
+    const augRemaining = Math.max(0, 50 - augDone);
+    const weeklySlice = Math.min(augRemaining, Math.ceil(augRemaining / remainingWeeksInMonth));
+    const need = Math.max(0, weeklySlice - alreadyCoveredUnitsFn('dsa_resolve'));
+    if (need > 0) {
+      candidates.push({
+        sourcePlanRef: `month-8-aug-resolves`,
+        category: 'dsa_resolve',
+        title: `${prefix}: August timed re-solves (${need})`,
+        estimatedMin: need * 25,
+        targetUnits: need,
+        priority: 'high',
+        allocationOrigin: origin,
+        dependsOnRefs: [],
+        rationaleBase: 'Derived weekly slice from August 50 timed re-solves remaining work'
+      });
+    }
   } else {
-    const weeklyDsa = state.profile.internshipMode ? 12 : 12;
-    items.push({
-      sourcePlanRef: `month-${monthIdx}-dsa`,
-      category: 'dsa_new',
-      title: `${labelPrefix}: ${monthTarget?.endOfMonth ?? 'Summer'} DSA practice (${weeklyDsa} problems)`,
-      estimatedMin: weeklyDsa * 25,
-      targetUnits: weeklyDsa,
-      priority: 'high',
+    // Jun (month 6, target 400) or Jul (month 7, target 450)
+    const parsedTotal = monthTarget && /^\d+$/.test(monthTarget.dsaTargetText)
+      ? Number(monthTarget.dsaTargetText)
+      : monthIdx === 6
+        ? 400
+        : 450;
+    const doneCumulative = activeLogs.filter(
+      (l) => l.status === 'active' && l.kind === 'dsa_new' && l.date <= monthEnd && l.units > 0
+    );
+    const solvedDistinct = new Set(doneCumulative.map((l) => l.problemId ?? l.id)).size;
+    const remainingForMonth = Math.max(0, parsedTotal - solvedDistinct);
+    const weeklySlice =
+      remainingForMonth === 0
+        ? 0
+        : Math.max(
+            state.profile.internshipMode ? Math.min(remainingForMonth, 12) : 1,
+            Math.ceil(remainingForMonth / remainingWeeksInMonth)
+          );
+    const need = Math.max(0, weeklySlice - alreadyCoveredUnitsFn('dsa_new'));
+    if (need > 0) {
+      candidates.push({
+        sourcePlanRef: `month-${monthIdx}-dsa`,
+        category: 'dsa_new',
+        title: `${prefix}: ${monthTarget?.endOfMonth ?? 'Monthly'} DSA (${need} problems)`,
+        estimatedMin: need * 25,
+        targetUnits: need,
+        priority: 'high',
+        allocationOrigin: origin,
+        dependsOnRefs: [],
+        rationaleBase: `Derived from remaining ${remainingForMonth} problems to ${monthTarget?.endOfMonth} target`
+      });
+    }
+  }
+
+  // 2. Aptitude monthly delta
+  if (monthTarget && prevMonth && !mayModeActive) {
+    const cumDoneApt = activeLogs
+      .filter((l) => l.status === 'active' && l.kind === 'aptitude' && l.date <= monthEnd)
+      .reduce((acc, l) => acc + l.units, 0);
+    const aptRemaining = Math.max(0, monthTarget.aptitudeCumulative - cumDoneApt);
+    const aptWeeklySlice = Math.min(aptRemaining, Math.ceil(aptRemaining / remainingWeeksInMonth));
+    const need = Math.max(0, aptWeeklySlice - alreadyCoveredUnitsFn('aptitude'));
+    if (need > 0) {
+      candidates.push({
+        sourcePlanRef: `month-${monthIdx}-aptitude`,
+        category: 'aptitude',
+        title: `${prefix}: Aptitude (${need} Qs)`,
+        estimatedMin: Math.min(180, Math.max(30, need * 2)),
+        targetUnits: need,
+        priority: 'medium',
+        allocationOrigin: origin,
+        preferredDayOfWeek: [2, 4, 6],
+        disallowedDuringExams: true,
+        dependsOnRefs: [],
+        rationaleBase: 'Derived weekly aptitude slice toward monthly running total'
+      });
+    }
+  }
+
+  // 3. Mocks (weekly from June onward per B037 & monthly targets)
+  if (monthIdx >= 6 && monthTarget) {
+    const cumMocks = activeLogs
+      .filter((l) => l.status === 'active' && l.kind === 'mock' && l.date <= monthEnd)
+      .reduce((acc, l) => acc + l.units, 0);
+    const mocksRemaining = Math.max(0, monthTarget.mocksCumulative - cumMocks);
+    const mockSlice = Math.min(1, mocksRemaining);
+    const need = Math.max(0, mockSlice - alreadyCoveredUnitsFn('mock'));
+    if (need > 0) {
+      candidates.push({
+        sourcePlanRef: `month-${monthIdx}-mock`,
+        category: 'mock',
+        title: `${prefix}: Weekly Mock Interview`,
+        estimatedMin: 60,
+        targetUnits: need,
+        priority: 'medium',
+        allocationOrigin: origin,
+        preferredDayOfWeek: [6, 0],
+        disallowedDuringExams: true,
+        dependsOnRefs: [],
+        rationaleBase: 'Source B037 rule: Weekly mock interview from June'
+      });
+    }
+  }
+
+  // 4. Applications weekly cadence during Jun–Aug (non-May end-sems)
+  if (monthIdx >= 6 && alreadyCoveredUnitsFn('app_activity') === 0) {
+    candidates.push({
+      sourcePlanRef: `month-${monthIdx}-apps`,
+      category: 'app_activity',
+      title: `${prefix}: Applications & Outreach sprint`,
+      estimatedMin: 45,
+      targetUnits: 1,
+      priority: 'low',
       allocationOrigin: origin,
-      rationaleBase: 'Derived weekly slice from monthly DSA target with internship floor'
+      preferredDayOfWeek: [5, 6, 0],
+      disallowedDuringExams: false,
+      dependsOnRefs: [],
+      rationaleBase: 'Ongoing off-campus / referral weekly slot'
     });
   }
 
-  const aptDelta =
-    monthTarget && prevMonthTarget
-      ? Math.max(0, Math.round((monthTarget.aptitudeCumulative - prevMonthTarget.aptitudeCumulative) / 4))
-      : 40;
-  if (aptDelta > 0 && !mayModeActive) {
-    items.push({
-      sourcePlanRef: `month-${monthIdx}-aptitude`,
-      category: 'aptitude',
-      title: `${labelPrefix}: Aptitude set (${aptDelta} Qs)`,
-      estimatedMin: 90,
-      targetUnits: aptDelta,
+  // 5. System Design (LLD/HLD in Jun–Aug per B033)
+  if (monthIdx >= 6 && alreadyCoveredUnitsFn('sys_design') === 0 && canonicalPlan.systemDesign.length > 0) {
+    candidates.push({
+      sourcePlanRef: `month-${monthIdx}-sysdesign`,
+      category: 'sys_design',
+      title: `${prefix}: System Design (LLD / HLD) session`,
+      estimatedMin: 75,
+      targetUnits: 1,
       priority: 'medium',
       allocationOrigin: origin,
-      preferredDayOfWeek: [2, 4, 6],
+      preferredDayOfWeek: [6, 0, 1, 3],
       disallowedDuringExams: true,
-      rationaleBase: 'Derived weekly aptitude slice placed on Tue/Thu/Sat'
+      dependsOnRefs: [],
+      rationaleBase: 'Scheduled Jun–Aug LLD/HLD design target'
     });
   }
 
-  return items;
+  return candidates;
 }
 
 /**
  * Pure deterministic Smart Assign scheduler.
- * Never writes directly to account state; returns a full editable preview with diagnostics.
+ * - Counts completed WorkLogs across the entire canonical week/period (including prior days midweek)
+ * - Accounts cleanly for locked AND existing unlocked assignments without duplicating or mutating DB
+ * - Never fits a task onto a day whose available budget is smaller than task.estimatedMin; splits valid multi-unit slices or reports unplacedRemainder
+ * - Respects task dependencies (dependsOnRefs), priorities, calendar rules (MST daily vs May weekly 5 DSA/0 Dev), Sunday ceiling, Internship 15h/wk, Calm Restart
  */
 export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal {
   const { canonicalPlan, state, todayIst } = input;
   const activeLogs = getAllActiveLogs(state.logsByMonth);
-  const startDate = input.weekStartDate ?? (todayIst < ROADMAP_START ? ROADMAP_START : todayIst);
+  const anchorDate = input.weekStartDate ?? (todayIst < ROADMAP_START ? ROADMAP_START : todayIst);
 
-  const weekWin = getCanonicalWeekForDate(startDate);
-  const rawEndDate = weekWin?.endDate ?? addDaysIst(startDate, 6);
+  const weekWin = getCanonicalWeekForDate(anchorDate);
+  const periodStartDate = weekWin?.startDate ?? anchorDate;
+  const rawEndDate = weekWin?.endDate ?? addDaysIst(anchorDate, 6);
   const endDate = rawEndDate > ROADMAP_END ? ROADMAP_END : rawEndDate;
 
-  const activeStartFloor = todayIst > startDate ? todayIst : startDate;
+  const activeStartFloor = todayIst > periodStartDate ? todayIst : periodStartDate;
   const scheduleDays =
-    classifyRoadmapPhase(startDate) === 'post_roadmap'
+    classifyRoadmapPhase(anchorDate) === 'post_roadmap' || activeStartFloor > endDate
       ? []
-      : getDaysInRangeIst(startDate, endDate).filter((d) => d >= activeStartFloor);
+      : getDaysInRangeIst(periodStartDate, endDate).filter((d) => d >= activeStartFloor);
+
+  const allPeriodDays =
+    classifyRoadmapPhase(anchorDate) === 'post_roadmap'
+      ? []
+      : getDaysInRangeIst(periodStartDate, endDate);
 
   const missedDaysCount = countConsecutiveMissedDays(todayIst, activeLogs);
   const isCalmRestart = missedDaysCount >= 3;
@@ -216,10 +387,11 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
   const capacityByDate: Record<string, DayCapacityInfo> = {};
   const proposedByDate: Record<string, ProposedTaskItem[]> = {};
   const warnings: string[] = [];
+  const existingUnlockedActions: ExistingUnlockedAction[] = [];
 
   if (isCalmRestart) {
     warnings.push(
-      `Detected ${missedDaysCount} missed days before ${todayIst}. Calm Restart scaled Day 1 capacity to ${state.planOverrides.calendarOverrides.restartDay1Pct}%.`
+      `Detected ${missedDaysCount} missed days before ${todayIst}. Calm Restart scaled ${todayIst} capacity to ${state.planOverrides.calendarOverrides.restartDay1Pct}%.`
     );
   }
   if (sundayPauseActive && sundayEval) {
@@ -228,26 +400,131 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
     );
   }
 
-  for (let i = 0; i < scheduleDays.length; i++) {
-    const d = scheduleDays[i]!;
-    const existingTasks = Object.values(state.daily[d]?.tasks ?? {});
-    const lockedUsedMin = existingTasks
-      .filter((t) => {
-        if (!t.locked || t.skippedAtMs) return false;
-        const comp = computeTaskCompletion(t, activeLogs);
-        return comp.status !== 'done' && comp.status !== 'skipped';
-      })
-      .reduce((acc, t) => acc + t.estimatedMin, 0);
-
+  for (const d of scheduleDays) {
     const { mode, budgetMin } = resolveDayBudgetMinutes(d, state, isCalmRestart && d === todayIst);
     capacityByDate[d] = {
       date: d,
       mode,
       baseBudgetMin: budgetMin,
-      lockedUsedMin,
-      availableMin: Math.max(0, budgetMin - lockedUsedMin)
+      lockedUsedMin: 0,
+      retainedUnlockedMin: 0,
+      proposedMin: 0,
+      availableMin: budgetMin
     };
     proposedByDate[d] = [];
+  }
+
+  // Track covered units from FULL period [periodStartDate..endDate] so midweek invocation counts Mon/Tue logs!
+  const coveredRefs = new Set<string>();
+  const refScheduledDate = new Map<string, string>();
+  const retainedUnitsByCategory = new Map<WorkCategory, number>();
+  const unlockedTasksToReschedule: { task: DailyTaskIntent; originalDate: string; remainingUnits: number; remainingMin: number }[] = [];
+
+  // Record dates of any already completed refs from activeLogs
+  for (const l of activeLogs) {
+    if (l.date >= periodStartDate && l.date <= endDate && l.taskId) {
+      coveredRefs.add(l.taskId);
+      refScheduledDate.set(l.taskId, l.date);
+    }
+  }
+
+  for (const d of allPeriodDays) {
+    const tasks = Object.values(state.daily[d]?.tasks ?? {});
+    for (const t of tasks) {
+      const comp = computeTaskCompletion(t, activeLogs);
+      if (t.sourcePlanRef && comp.status === 'done') {
+        coveredRefs.add(t.sourcePlanRef);
+        refScheduledDate.set(t.sourcePlanRef, d);
+      }
+
+      if (d < activeStartFloor) {
+        continue; // Past day within same week: its logs are counted in activeLogs already
+      }
+
+      const dayInfo = capacityByDate[d]!;
+      if (comp.status === 'done') {
+        if (!t.locked) {
+          existingUnlockedActions.push({
+            taskId: t.id,
+            originalDate: d,
+            title: t.title,
+            action: 'already_done',
+            reason: 'Already completed via authoritative WorkLog'
+          });
+        }
+        continue;
+      }
+      if (t.skippedAtMs || comp.status === 'skipped') {
+        if (!t.locked) {
+          existingUnlockedActions.push({
+            taskId: t.id,
+            originalDate: d,
+            title: t.title,
+            action: 'skipped_by_user',
+            reason: 'Skipped by user; excluded from rescheduling'
+          });
+        }
+        continue;
+      }
+
+      const remainingUnits = Math.max(0, t.targetUnits - comp.completedUnits);
+      const remainingMin = Math.max(
+        0,
+        Math.round((t.estimatedMin * remainingUnits) / Math.max(1, t.targetUnits))
+      );
+
+      if (t.locked) {
+        dayInfo.lockedUsedMin += remainingMin;
+        dayInfo.availableMin = dayInfo.baseBudgetMin - dayInfo.lockedUsedMin;
+        if (dayInfo.availableMin < 0) {
+          warnings.push(
+            `Day ${d} is overloaded by ${Math.abs(dayInfo.availableMin)} min due to locked task "${t.title}".`
+          );
+        }
+        if (t.sourcePlanRef) {
+          coveredRefs.add(t.sourcePlanRef);
+          refScheduledDate.set(t.sourcePlanRef, d);
+        }
+        if (!t.isCustom) {
+          retainedUnitsByCategory.set(
+            t.category,
+            (retainedUnitsByCategory.get(t.category) ?? 0) + remainingUnits
+          );
+        }
+        continue;
+      }
+
+      // Unlocked task evaluation: retain in place if valid day & capacity holds, otherwise propose moving cleanly
+      const dayDisallowedForExam =
+        dayInfo.mode === 'blocked' ||
+        ((dayInfo.mode === 'mst1' || dayInfo.mode === 'mst2' || dayInfo.mode === 'may_end_sem') &&
+          t.category === 'dev');
+
+      if (!dayDisallowedForExam && dayInfo.availableMin >= remainingMin) {
+        dayInfo.retainedUnlockedMin += remainingMin;
+        dayInfo.availableMin -= remainingMin;
+        if (t.sourcePlanRef) {
+          coveredRefs.add(t.sourcePlanRef);
+          refScheduledDate.set(t.sourcePlanRef, d);
+        }
+        if (!t.isCustom) {
+          retainedUnitsByCategory.set(
+            t.category,
+            (retainedUnitsByCategory.get(t.category) ?? 0) + remainingUnits
+          );
+        }
+        existingUnlockedActions.push({
+          taskId: t.id,
+          originalDate: d,
+          title: t.title,
+          action: 'retained',
+          targetDate: d,
+          reason: `Fits remaining ${d} capacity (${dayInfo.mode} mode)`
+        });
+      } else {
+        unlockedTasksToReschedule.push({ task: t, originalDate: d, remainingUnits, remainingMin });
+      }
+    }
   }
 
   const effectiveWeeks = getEffectiveWeeklyTargets(state.planOverrides);
@@ -258,208 +535,293 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
   const prevWeekTarget =
     weekNum && weekNum >= 2 && weekNum <= 17 ? effectiveWeeks[weekNum - 2] ?? null : null;
 
-  const hasMayModeDay = scheduleDays.some(
-    (d) => capacityByDate[d]?.mode === 'may_end_sem'
-  );
   const isMstWeek = scheduleDays.some(
     (d) => capacityByDate[d]?.mode === 'mst1' || capacityByDate[d]?.mode === 'mst2'
   );
+  const hasMayModeDay = scheduleDays.some(
+    (d) => capacityByDate[d]?.mode === 'may_end_sem'
+  );
 
-  // Build deterministic pool of work items respecting already completed logs & locked remaining tasks
-  const alreadyDoneInWeek = (kind: WorkCategory): number => {
-    const logged = activeLogs
-      .filter((l) => l.status === 'active' && l.kind === kind && l.date >= startDate && l.date <= endDate)
-      .reduce((acc, l) => acc + l.units, 0);
-    const lockedRemaining = scheduleDays.reduce((acc, d) => {
-      const tasks = Object.values(state.daily[d]?.tasks ?? {});
-      for (const t of tasks) {
-        if (!t.locked || t.category !== kind || t.isCustom) continue;
-        const comp = computeTaskCompletion(t, activeLogs);
-        if (comp.status !== 'done' && comp.status !== 'skipped') {
-          acc += Math.max(0, t.targetUnits - comp.completedUnits);
-        }
-      }
-      return acc;
-    }, 0);
-    return logged + lockedRemaining;
+  // Full-period completed logs + retained/locked tasks
+  const alreadyCoveredInFullWeek = (kind: WorkCategory, distinctProblem = false): number => {
+    const filtered = activeLogs.filter(
+      (l) => l.status === 'active' && l.kind === kind && l.date >= periodStartDate && l.date <= endDate && l.units > 0
+    );
+    const loggedUnits = distinctProblem
+      ? new Set(filtered.map((l) => l.problemId ?? l.id)).size
+      : filtered.reduce((acc, l) => acc + l.units, 0);
+    return loggedUnits + (retainedUnitsByCategory.get(kind) ?? 0);
   };
 
-  const candidates: PoolCandidate[] = [];
+  const candidates: InternalCandidate[] = [];
+
+  // Re-include unlocked tasks needing relocation FIRST (respecting existing work!)
+  for (const item of unlockedTasksToReschedule) {
+    const ref = item.task.sourcePlanRef ?? item.task.id;
+    coveredRefs.add(ref);
+    candidates.push({
+      sourcePlanRef: ref,
+      category: item.task.category,
+      title: item.task.title,
+      estimatedMin: item.remainingMin,
+      targetUnits: item.remainingUnits,
+      priority: item.task.priority,
+      allocationOrigin: item.task.allocationOrigin,
+      disallowedDuringExams: item.task.category === 'dev',
+      dependsOnRefs: item.task.dependsOnRefs ?? [],
+      rationaleBase: `Relocated from ${item.originalDate} (day unavailable or overloaded)`,
+      existingMovedTaskId: item.task.id
+    });
+  }
+
+  // Caller-supplied test/manual pool items (e.g. explicit dependent tasks)
+  for (const extra of input.extraCandidates ?? []) {
+    if (coveredRefs.has(extra.sourcePlanRef)) continue;
+    candidates.push({
+      sourcePlanRef: extra.sourcePlanRef,
+      category: extra.category,
+      title: extra.title,
+      estimatedMin: extra.estimatedMin,
+      targetUnits: extra.targetUnits,
+      priority: extra.priority,
+      allocationOrigin: extra.allocationOrigin ?? 'manual',
+      ...(extra.preferredDayOfWeek ? { preferredDayOfWeek: extra.preferredDayOfWeek } : {}),
+      ...(extra.disallowedDuringExams !== undefined
+        ? { disallowedDuringExams: extra.disallowedDuringExams }
+        : {}),
+      dependsOnRefs: extra.dependsOnRefs ?? [],
+      rationaleBase: extra.rationale ?? 'Requested candidate task'
+    });
+  }
 
   if (canonicalWeekTarget) {
+    // 1. Weekly DSA New
     const dsaWeeklyNeed = Math.max(
       0,
-      canonicalWeekTarget.dsaRunningTotal - (prevWeekTarget?.dsaRunningTotal ?? 0) - alreadyDoneInWeek('dsa_new')
+      canonicalWeekTarget.dsaRunningTotal -
+        (prevWeekTarget?.dsaRunningTotal ?? 0) -
+        alreadyCoveredInFullWeek('dsa_new', true)
     );
-
     if (dsaWeeklyNeed > 0 && !sundayPauseActive) {
       if (isMstWeek) {
-        // [A] MST-1 / MST-2 = max 1 DSA problem per MST day, capped at weekly DSA target
         const mstDays = scheduleDays.filter(
           (d) => capacityByDate[d]?.mode === 'mst1' || capacityByDate[d]?.mode === 'mst2'
         );
-        const targetCount = Math.min(dsaWeeklyNeed, mstDays.length);
-        for (let mIdx = 0; mIdx < targetCount; mIdx++) {
+        const count = Math.min(dsaWeeklyNeed, mstDays.length);
+        for (let mIdx = 0; mIdx < count; mIdx++) {
           const d = mstDays[mIdx]!;
           const m = capacityByDate[d]!.mode;
-          candidates.push({
-            sourcePlanRef: `wk_${canonicalWeekTarget.weekNumber}_dsa_mst_${d}`,
-            category: 'dsa_new',
-            title: `${m.toUpperCase()} Daily DSA (1 problem): ${canonicalWeekTarget.dsaTopic}`,
-            estimatedMin: 45,
-            targetUnits: 1,
-            priority: 'high',
-            allocationOrigin: 'canonical_daily',
-            preferredDayOfWeek: [getIstDayOfWeek(d)],
-            rationaleBase: `College calendar ${m.toUpperCase()} rule: 1 DSA problem/day`
-          });
+          const ref = `wk_${canonicalWeekTarget.weekNumber}_dsa_mst_${d}`;
+          if (!coveredRefs.has(ref)) {
+            candidates.push({
+              sourcePlanRef: ref,
+              category: 'dsa_new',
+              title: `${m.toUpperCase()} Daily DSA (1 problem): ${canonicalWeekTarget.dsaTopic}`,
+              estimatedMin: 45,
+              targetUnits: 1,
+              priority: 'high',
+              allocationOrigin: 'canonical_daily',
+              preferredDayOfWeek: [getIstDayOfWeek(d)],
+              dependsOnRefs: [],
+              rationaleBase: `College calendar ${m.toUpperCase()} rule: 1 DSA problem/day`
+            });
+          }
         }
       } else {
-        const chunkCount = Math.max(1, scheduleDays.length);
-        const perChunk = Math.max(1, Math.ceil(dsaWeeklyNeed / chunkCount));
-        let left = dsaWeeklyNeed;
-        let idx = 0;
-        while (left > 0 && idx < scheduleDays.length) {
-          const chunk = Math.min(left, perChunk);
+        const ref = `wk_${canonicalWeekTarget.weekNumber}_dsa_remaining`;
+        if (!coveredRefs.has(ref)) {
           candidates.push({
-            sourcePlanRef: `wk_${canonicalWeekTarget.weekNumber}_dsa_${idx + 1}`,
+            sourcePlanRef: ref,
             category: 'dsa_new',
-            title: `DSA New (${chunk}): ${canonicalWeekTarget.dsaTopic}`,
-            estimatedMin: chunk * 30,
-            targetUnits: chunk,
+            title: `DSA New (${dsaWeeklyNeed}): ${canonicalWeekTarget.dsaTopic}`,
+            estimatedMin: dsaWeeklyNeed * 30,
+            targetUnits: dsaWeeklyNeed,
             priority: 'high',
             allocationOrigin: 'canonical_weekly',
-            rationaleBase: `Scheduled from Week ${canonicalWeekTarget.weekNumber} canonical DSA target`
+            dependsOnRefs: [],
+            rationaleBase: `Remaining Week ${canonicalWeekTarget.weekNumber} DSA problems`
           });
-          left -= chunk;
-          idx += 1;
         }
       }
     }
 
-    // Sunday 5 old re-solves
-    const resolveNeed = Math.max(0, 5 - alreadyDoneInWeek('dsa_resolve'));
+    // 2. Sunday 5 re-solves
+    const resolveNeed = Math.max(0, 5 - alreadyCoveredInFullWeek('dsa_resolve'));
     if (resolveNeed > 0 && scheduleDays.some((d) => isSundayIst(d))) {
-      candidates.push({
-        sourcePlanRef: `wk_${canonicalWeekTarget.weekNumber}_sunday_resolves`,
-        category: 'dsa_resolve',
-        title: `Sunday Re-solves (${resolveNeed} old problems)`,
-        estimatedMin: resolveNeed * 20,
-        targetUnits: resolveNeed,
-        priority: 'high',
-        allocationOrigin: 'canonical_weekly',
-        preferredDayOfWeek: [0],
-        rationaleBase: 'Source rule: Re-solve 5 old problems every Sunday'
-      });
+      const ref = `wk_${canonicalWeekTarget.weekNumber}_sunday_resolves`;
+      if (!coveredRefs.has(ref)) {
+        candidates.push({
+          sourcePlanRef: ref,
+          category: 'dsa_resolve',
+          title: `Sunday Re-solves (${resolveNeed} old problems)`,
+          estimatedMin: resolveNeed * 20,
+          targetUnits: resolveNeed,
+          priority: 'high',
+          allocationOrigin: 'canonical_weekly',
+          preferredDayOfWeek: [0],
+          dependsOnRefs: [],
+          rationaleBase: 'Source rule: Re-solve 5 old problems every Sunday'
+        });
+      }
     }
 
-    // Development lectures (disallowed during MST-1 / MST-2 / May End-sems)
+    // 3. Development lectures (disallowed on mst1/mst2/may_end_sem days; allowed on Apr 26–30 of Week 17 even if May 1–2 is end-sem!)
     const devMatch = /(\d+)\s*[–-]\s*(\d+)/.exec(canonicalWeekTarget.developmentLectures);
     const devTotal = devMatch ? Number(devMatch[2]) - Number(devMatch[1]) + 1 : 0;
-    const devNeed = Math.max(0, devTotal - alreadyDoneInWeek('dev'));
-    if (devNeed > 0 && !isMstWeek && !hasMayModeDay) {
-      candidates.push({
-        sourcePlanRef: `wk_${canonicalWeekTarget.weekNumber}_dev`,
-        category: 'dev',
-        title: `Dev: ${canonicalWeekTarget.developmentLectures} (${devNeed} lectures left)`,
-        estimatedMin: Math.min(240, devNeed * 45),
-        targetUnits: devNeed,
-        priority: 'medium',
-        allocationOrigin: 'canonical_weekly',
-        disallowedDuringExams: true,
-        rationaleBase: `Scheduled from Week ${canonicalWeekTarget.weekNumber} Development track`
-      });
+    const devNeed = Math.max(0, devTotal - alreadyCoveredInFullWeek('dev'));
+    if (devNeed > 0 && !isMstWeek) {
+      const ref = `wk_${canonicalWeekTarget.weekNumber}_dev`;
+      if (!coveredRefs.has(ref)) {
+        candidates.push({
+          sourcePlanRef: ref,
+          category: 'dev',
+          title: `Dev: ${canonicalWeekTarget.developmentLectures} (${devNeed} lectures left)`,
+          estimatedMin: devNeed * 45,
+          targetUnits: devNeed,
+          priority: 'medium',
+          allocationOrigin: 'canonical_weekly',
+          disallowedDuringExams: true,
+          dependsOnRefs: [],
+          rationaleBase: `Remaining Week ${canonicalWeekTarget.weekNumber} Development lectures`
+        });
+      }
     }
 
-    // Core CS (Mon/Wed affinity)
-    if (canonicalWeekTarget.coreCs !== 'College subjects' && alreadyDoneInWeek('core_cs') === 0) {
-      candidates.push({
-        sourcePlanRef: `wk_${canonicalWeekTarget.weekNumber}_core_cs`,
-        category: 'core_cs',
-        title: `Core CS: ${canonicalWeekTarget.coreCs}`,
-        estimatedMin: 60,
-        targetUnits: 1,
-        priority: 'medium',
-        allocationOrigin: 'canonical_weekly',
-        preferredDayOfWeek: [1, 3, 6],
-        disallowedDuringExams: true,
-        rationaleBase: 'Mon/Wed Core CS routine slot'
-      });
+    // 4. Weekly SQL (new in Week 5..17!)
+    const sqlWeeklyNeed = Math.max(
+      0,
+      canonicalWeekTarget.sqlRunningTotal -
+        (prevWeekTarget?.sqlRunningTotal ?? 0) -
+        alreadyCoveredInFullWeek('sql')
+    );
+    if (sqlWeeklyNeed > 0) {
+      const ref = `wk_${canonicalWeekTarget.weekNumber}_sql`;
+      if (!coveredRefs.has(ref)) {
+        candidates.push({
+          sourcePlanRef: ref,
+          category: 'sql',
+          title: `LeetCode SQL 50 (${sqlWeeklyNeed} problems left)`,
+          estimatedMin: sqlWeeklyNeed * 20,
+          targetUnits: sqlWeeklyNeed,
+          priority: 'medium',
+          allocationOrigin: 'canonical_weekly',
+          disallowedDuringExams: true,
+          dependsOnRefs: [],
+          rationaleBase: `Remaining Week ${canonicalWeekTarget.weekNumber} SQL 50 problems`
+        });
+      }
     }
 
-    // Aptitude (Tue/Thu/Sat affinity)
-    const aptNeed = Math.max(0, canonicalWeekTarget.aptitudeQuestions - alreadyDoneInWeek('aptitude'));
+    // 5. Core CS
+    if (canonicalWeekTarget.coreCs !== 'College subjects' && alreadyCoveredInFullWeek('core_cs') === 0) {
+      const ref = `wk_${canonicalWeekTarget.weekNumber}_core_cs`;
+      if (!coveredRefs.has(ref)) {
+        candidates.push({
+          sourcePlanRef: ref,
+          category: 'core_cs',
+          title: `Core CS: ${canonicalWeekTarget.coreCs}`,
+          estimatedMin: 60,
+          targetUnits: 1,
+          priority: 'medium',
+          allocationOrigin: 'canonical_weekly',
+          preferredDayOfWeek: [1, 3, 6],
+          disallowedDuringExams: true,
+          dependsOnRefs: [],
+          rationaleBase: 'Mon/Wed Core CS routine slot'
+        });
+      }
+    }
+
+    // 6. Aptitude
+    const aptNeed = Math.max(0, canonicalWeekTarget.aptitudeQuestions - alreadyCoveredInFullWeek('aptitude'));
     if (aptNeed > 0) {
-      candidates.push({
-        sourcePlanRef: `wk_${canonicalWeekTarget.weekNumber}_aptitude`,
-        category: 'aptitude',
-        title: `Aptitude (${aptNeed} Qs): ${canonicalWeekTarget.aptitudeTopic}`,
-        estimatedMin: 90,
-        targetUnits: aptNeed,
-        priority: 'medium',
-        allocationOrigin: 'canonical_weekly',
-        preferredDayOfWeek: [2, 4, 6],
-        disallowedDuringExams: true,
-        rationaleBase: 'Tue/Thu/Sat Aptitude routine slot'
-      });
+      const ref = `wk_${canonicalWeekTarget.weekNumber}_aptitude`;
+      if (!coveredRefs.has(ref)) {
+        candidates.push({
+          sourcePlanRef: ref,
+          category: 'aptitude',
+          title: `Aptitude (${aptNeed} Qs): ${canonicalWeekTarget.aptitudeTopic}`,
+          estimatedMin: Math.min(180, Math.max(30, aptNeed * 2)),
+          targetUnits: aptNeed,
+          priority: 'medium',
+          allocationOrigin: 'canonical_weekly',
+          preferredDayOfWeek: [2, 4, 6],
+          disallowedDuringExams: true,
+          dependsOnRefs: [],
+          rationaleBase: 'Tue/Thu/Sat Aptitude routine slot'
+        });
+      }
     }
 
-    // Applications (Fri affinity)
+    // 7. Applications
     const appTargetNum = /^\d+$/.test(canonicalWeekTarget.applyTarget)
       ? Number(canonicalWeekTarget.applyTarget)
       : 0;
-    const appNeed = Math.max(0, appTargetNum - alreadyDoneInWeek('app_activity'));
+    const appNeed = Math.max(0, appTargetNum - alreadyCoveredInFullWeek('app_activity'));
     if (appNeed > 0) {
-      candidates.push({
-        sourcePlanRef: `wk_${canonicalWeekTarget.weekNumber}_apps`,
-        category: 'app_activity',
-        title: `Applications Sprint (${appNeed} roles)`,
-        estimatedMin: 45,
-        targetUnits: appNeed,
-        priority: 'medium',
-        allocationOrigin: 'canonical_weekly',
-        preferredDayOfWeek: [5, 6, 0],
-        rationaleBase: 'Friday/Weekend Applications & outreach routine slot'
-      });
+      const ref = `wk_${canonicalWeekTarget.weekNumber}_apps`;
+      if (!coveredRefs.has(ref)) {
+        candidates.push({
+          sourcePlanRef: ref,
+          category: 'app_activity',
+          title: `Applications Sprint (${appNeed} roles)`,
+          estimatedMin: 45,
+          targetUnits: appNeed,
+          priority: 'low',
+          allocationOrigin: 'canonical_weekly',
+          preferredDayOfWeek: [5, 6, 0],
+          dependsOnRefs: [],
+          rationaleBase: 'Friday/Weekend Applications & outreach routine slot'
+        });
+      }
     }
   } else if (scheduleDays.length > 0) {
-    // Post-Week-17 (May–Aug): generate labeled weekly breakdown strictly from monthly targets
-    const monthlyPool = getMonthlyBaselinePoolForPostWeek17(
-      scheduleDays[0]!,
+    // Post-Week-17 (May–Aug) generated from monthly targets across all relevant categories
+    const monthlyCandidates = buildPostWeek17MonthlyCandidates(
+      periodStartDate,
       state,
       canonicalPlan,
-      hasMayModeDay
+      activeLogs,
+      hasMayModeDay,
+      alreadyCoveredInFullWeek
     );
-    for (const item of monthlyPool) {
-      if (item.category === 'dsa_new' && sundayPauseActive) continue;
-      const done = alreadyDoneInWeek(item.category);
-      if (done < item.targetUnits) {
-        candidates.push({
-          ...item,
-          targetUnits: item.targetUnits - done
-        });
+    for (const mc of monthlyCandidates) {
+      if (mc.category === 'dsa_new' && sundayPauseActive) continue;
+      if (!coveredRefs.has(mc.sourcePlanRef)) {
+        candidates.push(mc);
       }
     }
   }
 
-  // Deterministic assignment against available budgets
+  // Topological dependency sort + priority ranking (high -> medium -> low)
   const unplacedRemainder: SmartAssignProposal['unplacedRemainder'] = [];
-  const explanations: string[] = [];
+  const remaining = candidates.slice().sort(
+    (a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority]
+  );
+  const completedInRun = new Set<string>(refScheduledDate.keys());
+  const failedRefs = new Set<string>();
 
-  for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
-    const c = candidates[cIdx]!;
-    const eligibleDays = scheduleDays.filter((d) => {
+  const scheduleSingleSlice = (
+    c: InternalCandidate,
+    units: number,
+    minutes: number,
+    sliceSuffix: string,
+    minDate: string | null
+  ): string | null => {
+    const eligible = scheduleDays.filter((d) => {
       const info = capacityByDate[d]!;
-      if (info.availableMin <= 0) return false;
-      if (c.disallowedDuringExams && (info.mode === 'mst1' || info.mode === 'mst2' || info.mode === 'may_end_sem')) {
+      if (info.availableMin < minutes) return false;
+      if (minDate && d < minDate) return false;
+      if (
+        c.disallowedDuringExams &&
+        (info.mode === 'mst1' || info.mode === 'mst2' || info.mode === 'may_end_sem')
+      ) {
         return false;
       }
-      if (c.category === 'dsa_resolve' && info.mode === 'may_end_sem') return true;
       return true;
     });
 
-    // Sort by preferred day-of-week first, then largest remaining capacity, then chronological date
-    eligibleDays.sort((a, b) => {
+    eligible.sort((a, b) => {
       const aPref = c.preferredDayOfWeek?.includes(getIstDayOfWeek(a)) ? 0 : 1;
       const bPref = c.preferredDayOfWeek?.includes(getIstDayOfWeek(b)) ? 0 : 1;
       if (aPref !== bPref) return aPref - bPref;
@@ -468,49 +830,188 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
       return a < b ? -1 : 1;
     });
 
-    const chosenDay = eligibleDays.find((d) => capacityByDate[d]!.availableMin >= Math.min(c.estimatedMin, 20));
-    if (!chosenDay) {
-      unplacedRemainder.push({
-        category: c.category,
-        title: c.title,
-        units: c.targetUnits,
-        minutes: c.estimatedMin,
-        reason: 'Insufficient remaining capacity this week under calendar & Sunday rest limits'
-      });
-      continue;
-    }
+    const chosenDay = eligible[0];
+    if (!chosenDay) return null;
 
     const cap = capacityByDate[chosenDay]!;
-    cap.availableMin -= c.estimatedMin;
-    if (cap.availableMin < 0) {
-      warnings.push(
-        `Day ${chosenDay} overloaded by ${Math.abs(cap.availableMin)} min to fit "${c.title}".`
-      );
-    }
+    cap.proposedMin += minutes;
+    cap.availableMin -= minutes;
 
     const task: ProposedTaskItem = {
-      id: `smart-${chosenDay}-${c.sourcePlanRef}`,
+      id: `smart-${chosenDay}-${c.sourcePlanRef}${sliceSuffix}`,
       sourcePlanRef: c.sourcePlanRef,
       category: c.category,
-      title: c.title,
-      estimatedMin: c.estimatedMin,
-      targetUnits: c.targetUnits,
+      title: sliceSuffix ? `${c.title} [part: ${units} units]` : c.title,
+      estimatedMin: minutes,
+      targetUnits: units,
       priority: c.priority,
       locked: false,
       isCustom: false,
       order: proposedByDate[chosenDay]!.length,
       allocationOrigin: c.allocationOrigin,
+      ...(c.dependsOnRefs.length ? { dependsOnRefs: c.dependsOnRefs } : {}),
       scheduledPeriodLabel:
         c.allocationOrigin === 'generated_from_monthly'
           ? 'Generated Weekly Allocation (from Monthly Target)'
           : `Week ${weekNum ?? ''}`.trim(),
-      rationale: `${c.rationaleBase} on ${chosenDay} (${cap.mode} mode)`,
+      rationale: `${c.rationaleBase} on ${chosenDay} (${cap.mode} mode, fits ${minutes}m in open budget)`,
       createdAtMs: 0,
       updatedAtMs: 0
     };
 
     proposedByDate[chosenDay]!.push(task);
-    explanations.push(`${chosenDay}: ${task.title} — ${task.rationale}`);
+    return chosenDay;
+  };
+
+  // Iterative resolution respecting dependencies and priorities
+  let progressMade = true;
+  const deferred = remaining;
+
+  while (deferred.length > 0 && progressMade) {
+    progressMade = false;
+
+    for (let i = 0; i < deferred.length; i++) {
+      const c = deferred[i]!;
+
+      // Check failed dependency
+      const brokenDep = c.dependsOnRefs.find((dep) => failedRefs.has(dep));
+      if (brokenDep) {
+        deferred.splice(i, 1);
+        failedRefs.add(c.sourcePlanRef);
+        unplacedRemainder.push({
+          sourcePlanRef: c.sourcePlanRef,
+          category: c.category,
+          title: c.title,
+          units: c.targetUnits,
+          minutes: c.estimatedMin,
+          reason: `Prerequisite "${brokenDep}" could not be scheduled`
+        });
+        progressMade = true;
+        break;
+      }
+
+      // Check satisfied dependencies
+      const allDepsReady = c.dependsOnRefs.every((dep) => completedInRun.has(dep));
+      if (!allDepsReady) {
+        continue;
+      }
+
+      deferred.splice(i, 1);
+      progressMade = true;
+
+      let minDate: string | null = null;
+      for (const dep of c.dependsOnRefs) {
+        const depDate = refScheduledDate.get(dep);
+        if (depDate && (!minDate || depDate > minDate)) {
+          minDate = depDate;
+        }
+      }
+
+      // Attempt 1: place complete task inside a single day's available capacity
+      const fullDay = scheduleSingleSlice(c, c.targetUnits, c.estimatedMin, '', minDate);
+      if (fullDay) {
+        completedInRun.add(c.sourcePlanRef);
+        refScheduledDate.set(c.sourcePlanRef, fullDay);
+        if (c.existingMovedTaskId) {
+          existingUnlockedActions.push({
+            taskId: c.existingMovedTaskId,
+            originalDate: 'prior-day',
+            title: c.title,
+            action: 'moved',
+            targetDate: fullDay,
+            reason: c.rationaleBase
+          });
+        }
+        break;
+      }
+
+      // Attempt 2: split multi-unit task strictly into slices that fit day budgets
+      if (c.targetUnits > 1 && c.estimatedMin > 0) {
+        const minPerUnit = Math.max(1, Math.round(c.estimatedMin / c.targetUnits));
+        let unitsLeft = c.targetUnits;
+        let minutesLeft = c.estimatedMin;
+        let sliceIdx = 1;
+        let latestDay: string | null = minDate;
+
+        while (unitsLeft > 0) {
+          const validDays = scheduleDays.filter((d) => {
+            const info = capacityByDate[d]!;
+            if (info.availableMin < minPerUnit) return false;
+            if (minDate && d < minDate) return false;
+            if (
+              c.disallowedDuringExams &&
+              (info.mode === 'mst1' || info.mode === 'mst2' || info.mode === 'may_end_sem')
+            ) {
+              return false;
+            }
+            return true;
+          });
+          if (validDays.length === 0) break;
+
+          validDays.sort((a, b) => capacityByDate[b]!.availableMin - capacityByDate[a]!.availableMin);
+          const bestDay = validDays[0]!;
+          const maxUnitsOnDay = Math.min(
+            unitsLeft,
+            Math.max(1, Math.floor(capacityByDate[bestDay]!.availableMin / minPerUnit))
+          );
+          const sliceMin =
+            maxUnitsOnDay === unitsLeft ? minutesLeft : Math.min(minutesLeft, maxUnitsOnDay * minPerUnit);
+
+          const placed = scheduleSingleSlice(c, maxUnitsOnDay, sliceMin, `-p${sliceIdx}`, minDate);
+          if (!placed) break;
+
+          if (!latestDay || placed > latestDay) latestDay = placed;
+          unitsLeft -= maxUnitsOnDay;
+          minutesLeft -= sliceMin;
+          sliceIdx += 1;
+        }
+
+        if (unitsLeft < c.targetUnits) {
+          completedInRun.add(c.sourcePlanRef);
+          if (latestDay) refScheduledDate.set(c.sourcePlanRef, latestDay);
+        }
+        if (unitsLeft > 0) {
+          unplacedRemainder.push({
+            sourcePlanRef: c.sourcePlanRef,
+            category: c.category,
+            title: c.title,
+            units: unitsLeft,
+            minutes: minutesLeft,
+            reason: `Only partial capacity available; ${unitsLeft} units (${minutesLeft}m) exceed remaining week budget`
+          });
+          if (unitsLeft === c.targetUnits) failedRefs.add(c.sourcePlanRef);
+        }
+        break;
+      }
+
+      // Could not place indivisible task within any day's available capacity
+      const maxOpenMin = scheduleDays.reduce(
+        (mx, d) => Math.max(mx, capacityByDate[d]?.availableMin ?? 0),
+        0
+      );
+      failedRefs.add(c.sourcePlanRef);
+      unplacedRemainder.push({
+        sourcePlanRef: c.sourcePlanRef,
+        category: c.category,
+        title: c.title,
+        units: c.targetUnits,
+        minutes: c.estimatedMin,
+        reason: `Requires ${c.estimatedMin}m; max open day capacity is ${maxOpenMin}m`
+      });
+      break;
+    }
+  }
+
+  // Remaining items with circular/unsatisfied dependencies (outside candidate set)
+  for (const c of deferred) {
+    unplacedRemainder.push({
+      sourcePlanRef: c.sourcePlanRef,
+      category: c.category,
+      title: c.title,
+      units: c.targetUnits,
+      minutes: c.estimatedMin,
+      reason: `Unresolved dependency: ${c.dependsOnRefs.join(', ')}`
+    });
   }
 
   const overloadedDays = Object.values(capacityByDate)
@@ -520,7 +1021,8 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
   return {
     weekNumber: weekNum,
     isCanonicalWeeklyTablePeriod,
-    startDate,
+    periodStartDate,
+    startDate: scheduleDays[0] ?? activeStartFloor,
     endDate,
     isCalmRestart,
     missedDaysCount,
@@ -528,6 +1030,7 @@ export function proposeSmartAssign(input: SmartAssignInput): SmartAssignProposal
     sundayPauseExplanation: sundayEval?.explanation ?? null,
     capacityByDate,
     proposedByDate,
+    existingUnlockedActions,
     overloadedDays,
     unplacedRemainder,
     warnings

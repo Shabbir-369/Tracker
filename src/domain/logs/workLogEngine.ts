@@ -8,7 +8,7 @@ import type {
   WorkCategory,
   WorkLog
 } from '../models';
-import { getYearMonth } from '../date/istDate';
+import { getYearMonth, isValidIstDateString } from '../date/istDate';
 
 export function getAllLogs(logsByMonth: Record<string, Record<string, WorkLog>>): WorkLog[] {
   const out: WorkLog[] = [];
@@ -124,8 +124,8 @@ export function createWorkLogMutation(
   input: CreateWorkLogInput,
   nowMs: number
 ): CreateWorkLogResult {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) {
-    throw new Error(`Invalid WorkLog date "${input.date}"`);
+  if (!isValidIstDateString(input.date)) {
+    throw new Error(`Invalid WorkLog calendar date "${input.date}"`);
   }
   if (input.durationMin < 0 || input.durationMin > 1440) {
     throw new Error(`WorkLog durationMin out of range: ${input.durationMin}`);
@@ -137,17 +137,50 @@ export function createWorkLogMutation(
     throw new Error('WorkLog requires a non-empty clientMutationId');
   }
 
-  // Idempotency: return existing confirmed log if same clientMutationId or logId was already committed
+  // Validate taskId relationship (reject orphaned tasks or category mismatches)
+  if (input.taskId) {
+    let matchedTask: DailyTaskIntent | undefined;
+    for (const dayObj of Object.values(state.daily)) {
+      if (dayObj.tasks[input.taskId]) {
+        matchedTask = dayObj.tasks[input.taskId];
+        break;
+      }
+    }
+    if (!matchedTask) {
+      throw new Error(`Orphaned WorkLog task reference: taskId "${input.taskId}" not found in daily/`);
+    }
+    if (matchedTask.category !== input.kind) {
+      throw new Error(
+        `Inconsistent WorkLog category "${input.kind}" for task "${input.taskId}" (category="${matchedTask.category}")`
+      );
+    }
+  }
+
+  // Idempotency vs conflicting payload check on duplicate clientMutationId
   const existingLogs = getAllLogs(state.logsByMonth);
   const existingByMut = existingLogs.find((l) => l.clientMutationId === input.clientMutationId);
   if (existingByMut) {
-    return {
-      deduplicated: true,
-      log: existingByMut,
-      nextLogsByMonth: state.logsByMonth,
-      nextDsaProblems: state.dsaProblems,
-      changedPaths: {}
-    };
+    const matchesSamePayload =
+      existingByMut.kind === input.kind &&
+      existingByMut.date === input.date &&
+      existingByMut.durationMin === input.durationMin &&
+      existingByMut.units === input.units &&
+      (existingByMut.problemId ?? null) === (input.problemId ?? null) &&
+      (existingByMut.taskId ?? null) === (input.taskId ?? null);
+
+    if (matchesSamePayload) {
+      return {
+        deduplicated: true,
+        log: existingByMut,
+        nextLogsByMonth: state.logsByMonth,
+        nextDsaProblems: state.dsaProblems,
+        changedPaths: {}
+      };
+    }
+
+    throw new Error(
+      `Conflicting duplicate clientMutationId "${input.clientMutationId}": payload disagrees with existing WorkLog "${existingByMut.id}"`
+    );
   }
 
   const ym = getYearMonth(input.date);
@@ -347,6 +380,7 @@ export interface AssignDailyTaskInput {
   locked?: boolean;
   isCustom: boolean;
   allocationOrigin: AllocationOrigin;
+  dependsOnRefs?: string[];
   notes?: string;
   scheduledPeriodLabel?: string;
 }
@@ -362,6 +396,9 @@ export function assignDailyTaskIntent(
   nextDaily: AccountMutableState['daily'];
   changedPaths: Record<string, { before: unknown; after: unknown }>;
 } {
+  if (!isValidIstDateString(date)) {
+    throw new Error(`Invalid task assignment date "${date}"`);
+  }
   const dayTasks = daily[date]?.tasks ?? {};
   const maxOrder = Object.values(dayTasks).reduce((m, t) => Math.max(m, t.order), -1);
 
@@ -377,6 +414,7 @@ export function assignDailyTaskIntent(
     isCustom: input.isCustom,
     order: maxOrder + 1,
     allocationOrigin: input.allocationOrigin,
+    ...(input.dependsOnRefs?.length ? { dependsOnRefs: input.dependsOnRefs } : {}),
     ...(input.notes ? { notes: input.notes } : {}),
     ...(input.scheduledPeriodLabel ? { scheduledPeriodLabel: input.scheduledPeriodLabel } : {}),
     createdAtMs: nowMs,
