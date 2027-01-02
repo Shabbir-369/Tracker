@@ -119,6 +119,16 @@ export interface TaskRecord {
   createdAt: number;
 }
 
+export interface AttemptRecord {
+  id: string;
+  date: string;
+  status: ProgressStatus;
+  minutes: number;
+  note?: string;
+  mistake?: string;
+  isResolve?: boolean;
+}
+
 export interface ProgressRecord {
   status: ProgressStatus;
   firstSolvedDate?: string;
@@ -128,6 +138,7 @@ export interface ProgressRecord {
   note?: string;
   mistake?: string;
   reSolveDates?: string[];
+  attemptLog?: AttemptRecord[];
   updatedAt: number;
 }
 

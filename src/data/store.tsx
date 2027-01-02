@@ -12,6 +12,7 @@ import {
   createDefaultProfile,
   DEFAULT_ESTIMATES,
   type ApplicationRecord,
+  type AttemptRecord,
   type CustomItem,
   type DaySummary,
   type EventRecord,
@@ -26,6 +27,7 @@ import {
   type TimerState,
   type UserData
 } from '../domain/types';
+import { recomputeProgressFromAttempts } from '../domain/dsa';
 import {
   getWeekInfo,
   isSolvedStatus,
@@ -199,7 +201,11 @@ export interface StoreContextValue {
     minutes: number;
     note?: string;
     mistake?: string;
+    isResolve?: boolean;
   }) => Promise<void>;
+  addCustomDsaProblem: (input: { title: string; topic?: string; url?: string; minutes?: number }) => Promise<string>;
+  updateAttempt: (sourceId: string, attemptId: string, patch: Partial<Omit<AttemptRecord, 'id'>>) => Promise<void>;
+  removeAttempt: (sourceId: string, attemptId: string) => Promise<void>;
   startTimer: (input: { sourceId?: string; taskId?: string; date?: string; title: string; area: TaskArea; estimateMinutes?: number }) => Promise<void>;
   pauseTimer: () => Promise<void>;
   resumeTimer: () => Promise<void>;
@@ -731,6 +737,7 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
       minutes: number;
       note?: string;
       mistake?: string;
+      isResolve?: boolean;
     }) => {
       const prev = dataRef.current;
       const existing = prev.progress[input.sourceId];
@@ -742,21 +749,36 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
           ? [...new Set([...(existing?.reSolveDates ?? []), input.date])]
           : existing?.reSolveDates;
 
+      const mins = Math.max(0, Math.round(input.minutes));
+      const newAttempt: AttemptRecord = {
+        id: makeId('att'),
+        date: input.date,
+        status: input.status,
+        minutes: mins,
+        ...(input.note ? { note: input.note } : {}),
+        ...(input.mistake ? { mistake: input.mistake } : {}),
+        ...(input.isResolve || (alreadySolved && firstSolvedDate && input.date > firstSolvedDate)
+          ? { isResolve: true }
+          : {})
+      };
+      const nextAttemptLog = [...(existing?.attemptLog ?? []), newAttempt];
+
       const nextProg: ProgressRecord = {
         status: input.status,
         ...(firstSolvedDate ? { firstSolvedDate } : {}),
         lastDate: input.date,
-        attempts: (existing?.attempts ?? 0) + 1,
-        minutes: (existing?.minutes ?? 0) + Math.max(0, Math.round(input.minutes)),
+        attempts: Math.max((existing?.attempts ?? 0) + 1, nextAttemptLog.length),
+        minutes: (existing?.minutes ?? 0) + mins,
         ...(input.note !== undefined ? { note: input.note } : existing?.note ? { note: existing.note } : {}),
         ...(input.mistake !== undefined ? { mistake: input.mistake } : existing?.mistake ? { mistake: existing.mistake } : {}),
         ...(reSolveDates?.length ? { reSolveDates } : {}),
+        attemptLog: nextAttemptLog,
         updatedAt: Date.now()
       };
 
       const curDay = prev.days[input.date] ?? { minutes: 0, completedCount: 0 };
       const nextDay: DaySummary = {
-        minutes: curDay.minutes + Math.max(0, Math.round(input.minutes)),
+        minutes: curDay.minutes + mins,
         completedCount: curDay.completedCount + (nowSolved || input.status === 'done' ? 1 : 0)
       };
 
@@ -784,6 +806,96 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
           days: { ...prev.days, [input.date]: nextDay },
           tasks: nextTasks
         }
+      );
+    },
+    [commitAtomic]
+  );
+
+  const addCustomDsaProblem = useCallback(
+    async (input: { title: string; topic?: string; url?: string; minutes?: number }) => {
+      const prev = dataRef.current;
+      const id = makeId('custom-dsa');
+      const item: CustomItem = {
+        id,
+        title: input.title.trim(),
+        area: 'dsa',
+        minutes: Math.max(1, Math.round(input.minutes ?? prev.profile.estimates.newProblem)),
+        ...(input.url?.trim() ? { url: input.url.trim() } : {}),
+        ...(input.topic?.trim() ? { note: input.topic.trim() } : {}),
+        createdAt: Date.now()
+      };
+      await commitAtomic(
+        `custom/${id}`,
+        null,
+        item,
+        'dsa.addCustom',
+        { [`custom/${id}`]: item },
+        { ...prev, custom: { ...prev.custom, [id]: item } }
+      );
+      return id;
+    },
+    [commitAtomic]
+  );
+
+  const updateAttempt = useCallback(
+    async (sourceId: string, attemptId: string, patch: Partial<Omit<AttemptRecord, 'id'>>) => {
+      const prev = dataRef.current;
+      const existing = prev.progress[sourceId];
+      if (!existing) return;
+      const baseLog: AttemptRecord[] =
+        existing.attemptLog && existing.attemptLog.length > 0
+          ? existing.attemptLog
+          : [
+              {
+                id: `legacy-${sourceId}`,
+                date: existing.lastDate ?? existing.firstSolvedDate ?? today,
+                status: existing.status,
+                minutes: existing.minutes,
+                ...(existing.note ? { note: existing.note } : {}),
+                ...(existing.mistake ? { mistake: existing.mistake } : {})
+              }
+            ];
+      const nextLog = baseLog.map((a) => (a.id === attemptId ? { ...a, ...patch, id: a.id } : a));
+      const nextProg = recomputeProgressFromAttempts(nextLog, existing.note, existing.mistake);
+      if (!nextProg) return;
+      await commitAtomic(
+        `progress/${sourceId}`,
+        existing,
+        nextProg,
+        'dsa.attemptEdit',
+        { [`progress/${sourceId}`]: nextProg },
+        { ...prev, progress: { ...prev.progress, [sourceId]: nextProg } }
+      );
+    },
+    [commitAtomic, today]
+  );
+
+  const removeAttempt = useCallback(
+    async (sourceId: string, attemptId: string) => {
+      const prev = dataRef.current;
+      const existing = prev.progress[sourceId];
+      if (!existing) return;
+      const baseLog: AttemptRecord[] =
+        existing.attemptLog && existing.attemptLog.length > 0
+          ? existing.attemptLog
+          : attemptId === `legacy-${sourceId}`
+            ? []
+            : [];
+      const nextLog = attemptId === `legacy-${sourceId}` ? [] : baseLog.filter((a) => a.id !== attemptId);
+      const nextProg = recomputeProgressFromAttempts(nextLog);
+      const nextProgressMap = { ...prev.progress };
+      if (nextProg) {
+        nextProgressMap[sourceId] = nextProg;
+      } else {
+        delete nextProgressMap[sourceId];
+      }
+      await commitAtomic(
+        `progress/${sourceId}`,
+        existing,
+        nextProg,
+        'dsa.attemptRemove',
+        { [`progress/${sourceId}`]: nextProg },
+        { ...prev, progress: nextProgressMap }
       );
     },
     [commitAtomic]
@@ -901,6 +1013,9 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
     editTask,
     removeTask,
     logProgress,
+    addCustomDsaProblem,
+    updateAttempt,
+    removeAttempt,
     startTimer,
     pauseTimer,
     resumeTimer,

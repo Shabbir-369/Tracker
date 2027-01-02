@@ -51,6 +51,9 @@ describe('Section 4 — Storage Efficiency, Missing Fields & No-Snapshot Design'
         note: 'Two pointers + hash map',
         mistake: 'Edge case empty input',
         reSolveDates: ['2027-08-05'],
+        attemptLog: [
+          { id: 'a1', date: p.isoDate ?? '2027-04-15', status: 'solved', minutes: 32 }
+        ],
         updatedAt: 1700000000000
       };
     }

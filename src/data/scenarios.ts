@@ -2,7 +2,7 @@ import { PLAN } from '../plan';
 import { buildDayPlan } from '../domain/calculations';
 import { createDefaultProfile, type Profile, type ProgressRecord, type TaskRecord, type UserData } from '../domain/types';
 
-export type ScenarioId = 'day-one' | 'on-track' | 'behind' | 'gap' | 'all-done';
+export type ScenarioId = 'day-one' | 'on-track' | 'behind' | 'gap' | 'all-done' | 'dsa-demo';
 
 function solvedFirstN(count: number, maxDate: string): Record<string, ProgressRecord> {
   const out: Record<string, ProgressRecord> = {};
@@ -124,6 +124,57 @@ export function buildScenarioPreview(id: ScenarioId): { userLabel: string; data:
           '2027-01-14': { minutes: 90, completedCount: 2 }
         },
         tasks: {}
+      }
+    };
+  }
+
+  if (id === 'dsa-demo') {
+    // Pure logged progress from canonical PLAN problems (no hand-written tasks).
+    const progress = solvedFirstN(35, '2027-01-15');
+    // Seed one canonical attempted failure on 2027-01-15 and one earlier re-solve so Revise + History are realistic
+    const pFail = PLAN.dsa.newProblems[35]!; // LC 75: Sort Colors
+    progress[pFail.id] = {
+      status: 'attempted',
+      lastDate: '2027-01-15',
+      attempts: 1,
+      minutes: 25,
+      mistake: 'Pointer increment after swapping with high',
+      attemptLog: [
+        {
+          id: 'att-fail-1',
+          date: '2027-01-15',
+          status: 'attempted',
+          minutes: 25,
+          mistake: 'Pointer increment after swapping with high'
+        }
+      ],
+      updatedAt: 1700000005000
+    };
+    const pResolved = PLAN.dsa.newProblems[0]!; // LC 2235
+    progress[pResolved.id] = {
+      status: 'solved',
+      firstSolvedDate: '2027-01-01',
+      lastDate: '2027-01-06',
+      reSolveDates: ['2027-01-06'],
+      attempts: 2,
+      minutes: 24,
+      note: 'Direct return',
+      attemptLog: [
+        { id: 'att-r1', date: '2027-01-01', status: 'solved', minutes: 16, note: 'Direct return' },
+        { id: 'att-r2', date: '2027-01-06', status: 'solved', minutes: 8, isResolve: true }
+      ],
+      updatedAt: 1700000005001
+    };
+    return {
+      userLabel: 'Shabbir',
+      today: '2027-01-16',
+      data: {
+        ...base,
+        progress,
+        days: {
+          '2027-01-14': { minutes: 140, completedCount: 4 },
+          '2027-01-15': { minutes: 120, completedCount: 3 }
+        }
       }
     };
   }
