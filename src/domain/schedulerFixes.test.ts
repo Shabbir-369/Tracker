@@ -27,14 +27,14 @@ function solvedFirstN(count: number, maxDate: string): Record<string, ProgressRe
 }
 
 describe('Scheduler & weekly routine fixes (failing tests first)', () => {
-  it('1. always schedules the first unfinished development video and DSA problem, never skipping by date', () => {
+  it('1. always schedules the first unfinished development video (earlier weeks first) and DSA problem, never skipping by date', () => {
     const progress = solvedFirstN(35, '2027-01-15');
-    // Mark dev-lec-9 done only; 10 is the first unfinished!
-    const with9Done: Record<string, ProgressRecord> = {
-      ...progress,
-      'dev-lec-9': { status: 'done', lastDate: '2027-01-12', attempts: 1, minutes: 20, updatedAt: 1 }
-    };
-    const plan = buildDayPlan('2027-01-16', PROFILE, {}, with9Done, {});
+    // Mark all Week 1 videos (0..8) and Week 2 dev-lec-9 done; 10 is the first unfinished!
+    const withEarlierDone: Record<string, ProgressRecord> = { ...progress };
+    for (let i = 0; i <= 9; i++) {
+      withEarlierDone[`dev-lec-${i}`] = { status: 'done', lastDate: '2027-01-12', attempts: 1, minutes: 20, updatedAt: i + 1 };
+    }
+    const plan = buildDayPlan('2027-01-16', PROFILE, {}, withEarlierDone, {});
     const devIds = plan.items.filter((i) => i.area === 'development').map((i) => i.sourceId);
     expect(devIds[0]).toBe('dev-lec-10');
 
@@ -45,12 +45,13 @@ describe('Scheduler & weekly routine fixes (failing tests first)', () => {
     expect(dsaIds[0]).toBe('lc-169');
   });
 
-  it('2. uses ceil(left this week / eligible days left): 16 Jan with 0 videos done schedules videos 9 to 12', () => {
+  it('2. prioritizes overdue videos from earlier weeks first, capped to routine dev time (6 on weekend), and reports remaining behind', () => {
     const progress = solvedFirstN(35, '2027-01-15');
     const plan = buildDayPlan('2027-01-16', PROFILE, {}, progress, {});
     const devIds = plan.items.filter((i) => i.area === 'development').map((i) => i.sourceId);
-    // Week 2 has videos 9..16 (8 left), eligible days left = Sat Jan 16 & Sun Jan 17 (2) => ceil(8/2) = 4
-    expect(devIds).toEqual(['dev-lec-9', 'dev-lec-10', 'dev-lec-11', 'dev-lec-12']);
+    expect(devIds).toEqual(['dev-lec-0', 'dev-lec-1', 'dev-lec-2', 'dev-lec-3', 'dev-lec-4', 'dev-lec-5']);
+    expect(plan.devBehind?.overdueFromEarlierWeeks).toBe(9);
+    expect(plan.devBehind?.stillBehindAfterToday).toBe(11);
   });
 
   it('3. sets weekly re-solve target = daily re-solves + Sunday 5 (11 in week 2) and schedules none when nothing is solved yet', () => {

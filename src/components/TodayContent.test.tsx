@@ -59,11 +59,14 @@ describe('Today content review — 7 failing tests first', () => {
     }
   });
 
-  it('4. includes development and core CS on 20 Jan (or explicitly surfaces overflow items that do not fit)', () => {
-    renderScenario('behind');
-    expect(screen.getByText(/Dev video 17:/)).toBeInTheDocument();
-    expect(screen.getByText(/Dev video 18:/)).toBeInTheDocument();
+  it('4. includes overdue development videos first and shows Core CS in Did not fit today when 220m limit is hit', () => {
+    const { unmount } = renderScenario('behind');
+    expect(screen.getByText(/Dev video 0:/)).toBeInTheDocument();
+    expect(screen.getByText(/Dev video 1:/)).toBeInTheDocument();
+    expect(screen.getByText(/Dev video 2:/)).toBeInTheDocument();
+    expect(screen.getByText(/Did not fit today/)).toBeInTheDocument();
     expect(screen.getByText(/Core CS:/)).toBeInTheDocument();
+    unmount();
 
     // Also verify when a day overflows (e.g. reduced weekdayMinutes), Today shows "Did not fit today"
     const tight = buildScenarioPreview('behind');
@@ -75,7 +78,7 @@ describe('Today content review — 7 failing tests first', () => {
         </StoreProvider>
       </MemoryRouter>
     );
-    expect(screen.getByText(/Did not fit today/)).toBeInTheDocument();
+    expect(screen.getByText(/Did not fit today \(140m limit\)/)).toBeInTheDocument();
   });
 
   it('5. after a gap, status line says "11 behind. Start small today" instead of "4 a day"', () => {

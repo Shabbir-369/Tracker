@@ -738,8 +738,9 @@ export function computeWeekSummary(
   const sqlTarget = Math.max(0, Number(sqlAptRow?.cells[1]?.text ?? 0) - Number(prevSqlRow?.cells[1]?.text ?? 0));
   const aptTarget = Number(sqlAptRow?.cells[3]?.text ?? 0);
   const wkRow = week.inPlanTable ? PLAN.tables.weekByWeek.rows[week.weekNumber - 1] : undefined;
-  const appText = wkRow?.cells[6]?.text ?? '';
-  const appTarget = /^\d+$/.test(appText) ? Number(appText) : 0;
+  const appText = (wkRow?.cells[6]?.text ?? '').trim();
+  const isResumeWeek = appText.toLowerCase() === 'resume';
+  const appTarget = isResumeWeek ? 1 : /^\d+$/.test(appText) ? Number(appText) : 0;
 
   // Done counts derived strictly from tasks/progress in this week (custom tasks excluded!)
   const doneByArea = new Map<TaskArea, number>();
@@ -749,6 +750,9 @@ export function computeWeekSummary(
         doneByArea.set(t.area, (doneByArea.get(t.area) ?? 0) + 1);
       }
     }
+  }
+  if (isResumeWeek && progress['week-01-resume']?.status === 'done') {
+    doneByArea.set('applications', Math.max(doneByArea.get('applications') ?? 0, 1));
   }
   // Include DSA progress solved this week
   let dsaDoneFromProgress = 0;
@@ -774,7 +778,7 @@ export function computeWeekSummary(
     { area: 'coreCs', label: 'Core CS', target: 2, done: doneByArea.get('coreCs') ?? 0, left: Math.max(0, 2 - (doneByArea.get('coreCs') ?? 0)), isTodayArea: isAreaTodayByRoutine('coreCs', date) },
     { area: 'aptitude', label: 'Aptitude', target: aptTarget, done: doneByArea.get('aptitude') ?? 0, left: Math.max(0, aptTarget - (doneByArea.get('aptitude') ?? 0)), isTodayArea: isAreaTodayByRoutine('aptitude', date) },
     { area: 'sql', label: 'SQL', target: sqlTarget, done: doneByArea.get('sql') ?? 0, left: Math.max(0, sqlTarget - (doneByArea.get('sql') ?? 0)), isTodayArea: isAreaTodayByRoutine('sql', date) },
-    { area: 'applications', label: 'Applications', target: appTarget, done: doneByArea.get('applications') ?? 0, left: Math.max(0, appTarget - (doneByArea.get('applications') ?? 0)), isTodayArea: isAreaTodayByRoutine('applications', date) }
+    { area: 'applications', label: isResumeWeek ? 'Resume' : 'Applications', target: appTarget, done: doneByArea.get('applications') ?? 0, left: Math.max(0, appTarget - (doneByArea.get('applications') ?? 0)), isTodayArea: isAreaTodayByRoutine('applications', date) }
   ];
   const areas = rawAreas.filter((a) => a.target > 0 || a.done > 0);
 
@@ -791,6 +795,13 @@ export interface PlannedCandidate {
   url?: string;
 }
 
+export interface DevBehindInfo {
+  unfinishedTotal: number;
+  overdueFromEarlierWeeks: number;
+  scheduledToday: number;
+  stillBehindAfterToday: number;
+}
+
 export interface DayPlanPreview {
   date: string;
   mode: DayMode;
@@ -799,6 +810,7 @@ export interface DayPlanPreview {
   isSmallDay: boolean;
   items: PlannedCandidate[];
   overflow: PlannedCandidate[];
+  devBehind: DevBehindInfo | null;
   notice: string | null;
 }
 
@@ -873,25 +885,55 @@ export function buildDayPlan(
     });
   }
 
-  // 3. Development: always schedule the first unfinished videos in week order using ceil(left / eligibleDaysLeft).
+  // 3. Development: unfinished videos from earlier weeks come first.
+  // Quota covers overdue + this week, capped to the routine's time for Development (60m weekday, 120m weekend; half on fest).
+  let devBehind: DevBehindInfo | null = null;
   if (!smallDay && dp.mode !== 'may' && dp.mode !== 'mst' && dp.week.inPlanTable && date < '2027-08-01') {
-    const weekVideos = getDevVideosForWeek(dp.week.weekNumber);
-    const unfinishedVideos = weekVideos.filter(
-      (v) => progress[v.id]?.status !== 'done' && !isSolvedStatus(progress[v.id]?.status)
-    );
-    const remainingDates = listDatesInRange(date, dp.week.end);
-    const eligibleDevDaysLeft = remainingDates.filter((d) => isAreaTodayByRoutine('development', d)).length;
-    if (unfinishedVideos.length > 0 && eligibleDevDaysLeft > 0) {
-      const devQuota = Math.ceil(unfinishedVideos.length / eligibleDevDaysLeft);
-      for (const v of unfinishedVideos.slice(0, devQuota)) {
-        candidates.push({
-          sourceId: v.id,
-          title: v.title,
-          area: 'development',
-          minutes: profile.estimates.devVideo
-        });
+    const earlierUnfinished: { id: string; title: string }[] = [];
+    const thisWeekUnfinished: { id: string; title: string }[] = [];
+    for (let w = 1; w <= dp.week.weekNumber; w++) {
+      const vids = getDevVideosForWeek(w);
+      for (const v of vids) {
+        const done = progress[v.id]?.status === 'done' || isSolvedStatus(progress[v.id]?.status);
+        if (!done) {
+          if (w < dp.week.weekNumber) earlierUnfinished.push(v);
+          else thisWeekUnfinished.push(v);
+        }
       }
     }
+    const allUnfinished = [...earlierUnfinished, ...thisWeekUnfinished];
+    const remainingDates = listDatesInRange(date, dp.week.end);
+    const eligibleDevDaysLeft = remainingDates.filter((d) => isAreaTodayByRoutine('development', d)).length;
+    const baseRoutineDevMin = isWeekend(date) ? 120 : 60;
+    const devRoutineMin = dp.mode === 'fest' ? Math.round(baseRoutineDevMin / 2) : baseRoutineDevMin;
+    const maxByRoutine = Math.max(0, Math.floor(devRoutineMin / Math.max(1, profile.estimates.devVideo)));
+    const rawQuota = eligibleDevDaysLeft > 0 ? Math.ceil(allUnfinished.length / eligibleDevDaysLeft) : allUnfinished.length;
+    const take = Math.min(rawQuota, maxByRoutine, allUnfinished.length);
+
+    for (const v of allUnfinished.slice(0, take)) {
+      candidates.push({
+        sourceId: v.id,
+        title: v.title,
+        area: 'development',
+        minutes: profile.estimates.devVideo
+      });
+    }
+    devBehind = {
+      unfinishedTotal: allUnfinished.length,
+      overdueFromEarlierWeeks: earlierUnfinished.length,
+      scheduledToday: take,
+      stillBehindAfterToday: Math.max(0, allUnfinished.length - take)
+    };
+  }
+
+  // Week 1 "Resume" task (non-numeric Apply column in weekByWeek row 1)
+  if (!smallDay && dp.week.weekNumber === 1 && progress['week-01-resume']?.status !== 'done') {
+    candidates.push({
+      sourceId: 'week-01-resume',
+      title: 'Resume',
+      area: 'applications',
+      minutes: profile.estimates.applications
+    });
   }
 
   // 4. Recording (always included even on small day)
@@ -956,6 +998,7 @@ export function buildDayPlan(
     isSmallDay: smallDay,
     items,
     overflow,
+    devBehind,
     notice
   };
 }

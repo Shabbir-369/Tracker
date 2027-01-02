@@ -47,12 +47,12 @@ test('Plan 390x844 viewport screenshots (5 views)', async ({ page }) => {
   await expect(appHeading).toBeVisible();
   await checkAndShot(page, 'plan-applications-390.png');
 
-  // 5. Edit mode (with one edited target showing Changed + original + Reset to original)
+  // 5. Edit mode (via single row actions menu, showing edited value 80 + original: 74)
   await page.goto('/plan?scenario=day-one&group=overview&edit=1', { waitUntil: 'networkidle' });
   const mtHeading = page.getByRole('heading', { name: 'Monthly targets (running totals)' });
   await mtHeading.evaluate((el) => el.scrollIntoView({ block: 'start' }));
-  // Click the visible Edit button inside the first phone card of monthlyTargets
-  await page.locator('[data-table-key="monthlyTargets"] .md\\:hidden button:has-text("Edit")').first().click();
+  await page.locator('[data-table-key="monthlyTargets"] .md\\:hidden button[aria-label="Row actions for month-01"]').click();
+  await page.getByRole('menuitem', { name: 'Edit' }).click();
   await page.getByLabel('Target').fill('80');
   await page.getByRole('button', { name: 'Save change' }).click();
   await mtHeading.evaluate((el) => el.scrollIntoView({ block: 'start' }));

@@ -1,7 +1,7 @@
 import { A2Z_CATALOGUE, PLAN } from '../plan';
 import type { PlanDsaProblem } from '../plan';
 import { addDays, diffDays, formatProblemTitle, getWeekInfo, isSolvedStatus } from './calculations';
-import type { AttemptRecord, CustomItem, ProgressRecord, ProgressStatus } from './types';
+import type { AttemptRecord, CustomItem, PlanItemEdit, ProgressRecord, ProgressStatus } from './types';
 
 export interface UnifiedProblem {
   id: string;
@@ -217,10 +217,12 @@ export interface RoadmapBucketGroup {
 
 export interface RoadmapMonthGroup {
   month: string;
+  monthRowId: string;
   label: string;
   buckets: RoadmapBucketGroup[];
   solved: number;
   total: number;
+  originalTotal: number;
 }
 
 const MONTH_LABELS: Record<string, string> = {
@@ -233,7 +235,10 @@ const MONTH_LABELS: Record<string, string> = {
   '2027-07': 'July 2027'
 };
 
-export function buildRoadmapGroups(progress: Record<string, ProgressRecord>): RoadmapMonthGroup[] {
+export function buildRoadmapGroups(
+  progress: Record<string, ProgressRecord>,
+  edits: Record<string, PlanItemEdit> = {}
+): RoadmapMonthGroup[] {
   const monthOrder = ['2027-01', '2027-02', '2027-03', '2027-04', '2027-05', '2027-06', '2027-07'];
   const monthMap = new Map<string, Map<string, { label: string; topicMap: Map<string, UnifiedProblem[]> }>>();
 
@@ -251,12 +256,14 @@ export function buildRoadmapGroups(progress: Record<string, ProgressRecord>): Ro
   }
 
   const out: RoadmapMonthGroup[] = [];
-  for (const m of monthOrder) {
+  for (let idx = 0; idx < monthOrder.length; idx++) {
+    const m = monthOrder[idx]!;
+    const monthRowId = `month-${String(idx + 1).padStart(2, '0')}`;
     const bMap = monthMap.get(m);
     if (!bMap) continue;
     const buckets: RoadmapBucketGroup[] = [];
     let mSolved = 0;
-    let mTotal = 0;
+    let mOriginalTotal = 0;
     for (const [bKey, entry] of bMap.entries()) {
       const topics: RoadmapTopicGroup[] = [];
       let bSolved = 0;
@@ -269,14 +276,17 @@ export function buildRoadmapGroups(progress: Record<string, ProgressRecord>): Ro
       }
       buckets.push({ key: bKey, label: entry.label, topics, solved: bSolved, total: bTotal });
       mSolved += bSolved;
-      mTotal += bTotal;
+      mOriginalTotal += bTotal;
     }
+    const editedTarget = edits[monthRowId]?.target;
     out.push({
       month: m,
+      monthRowId,
       label: MONTH_LABELS[m] ?? m,
       buckets,
       solved: mSolved,
-      total: mTotal
+      originalTotal: mOriginalTotal,
+      total: typeof editedTarget === 'number' ? editedTarget : mOriginalTotal
     });
   }
   return out;

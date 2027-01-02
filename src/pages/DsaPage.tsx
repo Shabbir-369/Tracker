@@ -152,7 +152,7 @@ export const DsaPage: React.FC = () => {
     return { todayProbs, following };
   }, [today, data.profile, data.edits, data.progress, data.tasks, canonical]);
 
-  const roadmapGroups = useMemo(() => buildRoadmapGroups(data.progress), [data.progress]);
+  const roadmapGroups = useMemo(() => buildRoadmapGroups(data.progress, data.edits), [data.progress, data.edits]);
   const reviseQueue = useMemo(
     () => getDueRevisions(data.progress, data.custom, today),
     [data.progress, data.custom, today]
@@ -331,6 +331,7 @@ export const DsaPage: React.FC = () => {
                       <span className="t-15 font-semibold">{m.label}</span>
                       <span className="t-13" style={{ color: 'var(--text-secondary)' }}>
                         {m.solved} / {m.total}
+                        {m.total !== m.originalTotal ? ` (original: ${m.originalTotal})` : ''}
                       </span>
                     </div>
                     <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--surface-muted)' }}>

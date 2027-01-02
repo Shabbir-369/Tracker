@@ -61,15 +61,16 @@ describe('Step 5 — Plan Screen word-for-word parity & edit mode', () => {
   it('supports Edit mode: change monthly target, show Changed + original, and Reset to original', async () => {
     renderPlan('/plan?group=overview');
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
-    const editButtons = screen.getAllByRole('button', { name: /Edit/ });
-    // Click edit button on first monthly targets row (Jan 31 / 74)
-    const janRowBtn = editButtons.find((b) => b.getAttribute('aria-label')?.includes('Jan 31')) ?? editButtons[editButtons.length - 1]!;
-    fireEvent.click(janRowBtn);
+    const menuBtns = screen.getAllByRole('button', { name: 'Row actions for month-01' });
+    fireEvent.click(menuBtns[menuBtns.length - 1]!);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
     const targetInput = await screen.findByLabelText('Target');
     fireEvent.change(targetInput, { target: { value: '80' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save change' }));
     expect((await screen.findAllByText('Changed')).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText(/80/).length).toBeGreaterThanOrEqual(1);
-    fireEvent.click(screen.getAllByRole('button', { name: /Reset/ })[0]!);
+    expect(screen.getAllByText(/80\s*\(original:\s*74\)/).length).toBeGreaterThanOrEqual(1);
+    const menuBtns2 = screen.getAllByRole('button', { name: 'Row actions for month-01' });
+    fireEvent.click(menuBtns2[menuBtns2.length - 1]!);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Reset to original' }));
   });
 });

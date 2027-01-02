@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Check, Eye, EyeOff, Pencil, Plus, RotateCcw } from 'lucide-react';
-import { PLAN, type PlanDocumentBlock, type PlanTableBlock, type PlanTableCell, type PlanRun } from '../plan';
+import { Check, MoreHorizontal, Pencil, Plus } from 'lucide-react';
+import { PLAN, type PlanDocumentBlock, type PlanTableCell, type PlanRun } from '../plan';
 import { useStore } from '../data/store';
-import { isSolvedStatus } from '../domain/calculations';
+import { getDevVideosForWeek, isSolvedStatus } from '../domain/calculations';
 import type { TaskArea } from '../domain/types';
 
 type PlanGroup = 'overview' | 'schedule' | 'dsa' | 'career' | 'links' | 'document';
@@ -26,18 +26,9 @@ const GROUP_SECTIONS: Record<Exclude<PlanGroup, 'document'>, readonly string[]> 
   links: ['h-2-24', 'h-2-25']
 };
 
-const TRACKABLE_TABLES = new Set([
-  'weekByWeek',
-  'sqlAndAptitude',
-  'coreCs',
-  'systemDesign',
-  'interviewSkills',
-  'recording',
-  'january',
-  'february',
-  'marchAndApril',
-  'mayToAugust'
-]);
+// Only discrete single-item tables keep a direct checkbox. Composite day/week rows derive their state from children!
+const DISCRETE_TRACKABLE_TABLES = new Set(['interviewSkills']);
+const DSA_COMPOSITE_TABLES = new Set(['january', 'february', 'marchAndApril', 'mayToAugust']);
 
 const STAR_STORIES = Array.from({ length: 10 }, (_, i) => ({
   id: `star-story-${String(i + 1).padStart(2, '0')}`,
@@ -88,6 +79,7 @@ export const PlanPage: React.FC = () => {
 
   const [query, setQuery] = useState('');
   const [editMode, setEditMode] = useState(searchParams.get('edit') === '1');
+  const [openMenuRowId, setOpenMenuRowId] = useState<string | null>(null);
   const [editingRow, setEditingRow] = useState<EditingRowState | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
@@ -98,6 +90,7 @@ export const PlanPage: React.FC = () => {
     const params = new URLSearchParams(searchParams);
     params.set('group', next);
     setSearchParams(params, { replace: true });
+    setOpenMenuRowId(null);
   };
 
   const blocks = useMemo(() => {
@@ -122,27 +115,159 @@ export const PlanPage: React.FC = () => {
     [data.custom]
   );
 
-  const toggleRowDone = async (rowId: string, area: TaskArea) => {
-    const rec = data.progress[rowId];
+  const toggleItemDone = async (itemId: string, area: TaskArea) => {
+    const rec = data.progress[itemId];
     const doneNow = rec?.status === 'done' || isSolvedStatus(rec?.status);
     if (doneNow) {
-      const attId = rec?.attemptLog?.[0]?.id ?? `legacy-${rowId}`;
-      await removeAttempt(rowId, attId);
+      const attId = rec?.attemptLog?.[0]?.id ?? `legacy-${itemId}`;
+      await removeAttempt(itemId, attId);
     } else {
       await logProgress({
-        sourceId: rowId,
+        sourceId: itemId,
         date: today,
         area,
-        status: 'done',
+        status: area === 'dsa' ? 'solved' : 'done',
         minutes: 0
       });
     }
   };
 
-  const renderCell = (cell: PlanTableCell) => <RunsText runs={cell.runs} fallback={cell.text} />;
+  const getRowChildren = (tableKey: string, rowId: string) => {
+    if (DSA_COMPOSITE_TABLES.has(tableKey)) {
+      const probs =
+        rowId === 'mayaug-04'
+          ? PLAN.dsa.augustResolves
+          : PLAN.dsa.newProblems.filter((p) => p.scheduleId === rowId);
+      const solved = probs.filter((p) => isSolvedStatus(data.progress[p.id]?.status)).length;
+      return { probs, solved, total: probs.length };
+    }
+    return null;
+  };
 
-  const renderTableBlock = (block: PlanTableBlock) => {
-    const trackable = TRACKABLE_TABLES.has(block.key);
+  const getWeekDerivedLabel = (weekIdxZero: number): string => {
+    const wkNum = weekIdxZero + 1;
+    const vids = getDevVideosForWeek(wkNum);
+    const vidsDone = vids.filter((v) => data.progress[v.id]?.status === 'done' || isSolvedStatus(data.progress[v.id]?.status)).length;
+    const recs = PLAN.recordingTopics.filter((t) => t.weekIndex === weekIdxZero);
+    const recsDone = recs.filter((t) => data.progress[t.id]?.status === 'done').length;
+    const parts: string[] = [];
+    if (vids.length > 0) parts.push(`Dev ${vidsDone}/${vids.length}`);
+    if (recs.length > 0) parts.push(`Rec ${recsDone}/${recs.length}`);
+    return parts.join(' · ');
+  };
+
+  const getRecordingWeekBadge = (weekIdxZero: number): string => {
+    const recs = PLAN.recordingTopics.filter((t) => t.weekIndex === weekIdxZero);
+    const done = recs.filter((t) => data.progress[t.id]?.status === 'done').length;
+    return `${done} / ${recs.length}`;
+  };
+
+  const renderCell = (cell: PlanTableCell, cellIndex: number, isMonthlyTarget: boolean, rowId: string) => {
+    const edit = data.edits[rowId];
+    if (isMonthlyTarget && cellIndex === 1 && edit?.target !== undefined) {
+      return (
+        <span className="font-semibold" style={{ color: 'var(--accent)' }}>
+          {`${edit.target} (original: ${cell.text})`}
+        </span>
+      );
+    }
+    if (cellIndex === 0 && edit?.title) {
+      return (
+        <span className="font-semibold" style={{ color: 'var(--accent)' }}>
+          {`${edit.title} (original: ${cell.text})`}
+        </span>
+      );
+    }
+    return <RunsText runs={cell.runs} fallback={cell.text} />;
+  };
+
+  const renderRowMenu = (
+    rowId: string,
+    originalSummary: string,
+    isMonthlyTarget: boolean,
+    hidden: boolean,
+    changed: boolean,
+    edit: (typeof data.edits)[string] | undefined,
+    menuKey: string
+  ) => {
+    const isOpen = openMenuRowId === menuKey;
+    return (
+      <div className="relative inline-block">
+        <button
+          type="button"
+          aria-label={`Row actions for ${rowId}`}
+          onClick={() => setOpenMenuRowId(isOpen ? null : menuKey)}
+          className="tap-target inline-flex items-center justify-center rounded-[10px] cursor-pointer"
+          style={{
+            background: 'var(--surface)',
+            color: 'var(--text-secondary)',
+            border: '1px solid var(--border)'
+          }}
+        >
+          <MoreHorizontal size={16} />
+        </button>
+        {isOpen && (
+          <div
+            role="menu"
+            className="surface-card absolute right-0 top-12 z-30 w-44 py-1 flex flex-col"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenMenuRowId(null);
+                setEditingRow({
+                  id: rowId,
+                  originalSummary,
+                  isMonthlyTarget,
+                  title: edit?.title ?? '',
+                  target: edit?.target !== undefined ? String(edit.target) : '',
+                  date: edit?.date ?? '',
+                  note: edit?.note ?? ''
+                });
+              }}
+              className="tap-target px-3 text-left t-15 cursor-pointer"
+              style={{ background: 'transparent', color: 'var(--text)', border: 'none' }}
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenMenuRowId(null);
+                void updatePlanEdit(rowId, { hidden: !hidden });
+              }}
+              className="tap-target px-3 text-left t-15 cursor-pointer"
+              style={{ background: 'transparent', color: 'var(--text)', border: 'none' }}
+            >
+              {hidden ? 'Show' : 'Hide'}
+            </button>
+            {changed && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpenMenuRowId(null);
+                  void resetPlanEdit(rowId);
+                }}
+                className="tap-target px-3 text-left t-15 cursor-pointer"
+                style={{ background: 'transparent', color: 'var(--danger)', border: 'none' }}
+              >
+                Reset to original
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderTableBlock = (block: PlanDocumentBlock & { kind: 'table' }) => {
+    const discreteTrackable = DISCRETE_TRACKABLE_TABLES.has(block.key);
+    const isCompositeDsa = DSA_COMPOSITE_TABLES.has(block.key);
+    const isWeekTable = block.key === 'weekByWeek';
+    const isRecordingTable = block.key === 'recording';
     const isMonthlyTarget = block.key === 'monthlyTargets';
     const visibleRows = block.rows.filter((r) => editMode || !data.edits[r.id]?.hidden);
     const q = query.trim().toLowerCase();
@@ -155,44 +280,31 @@ export const PlanPage: React.FC = () => {
       : visibleRows;
 
     const areaForTable: TaskArea =
-      block.key === 'recording'
-        ? 'recording'
-        : block.key === 'coreCs'
-          ? 'coreCs'
-          : block.key === 'systemDesign'
-            ? 'systemDesign'
-            : block.key === 'sqlAndAptitude'
-              ? 'sql'
-              : block.key === 'january' ||
-                  block.key === 'february' ||
-                  block.key === 'marchAndApril' ||
-                  block.key === 'mayToAugust'
-                ? 'dsa'
-                : 'custom';
+      block.key === 'coreCs' ? 'coreCs' : block.key === 'systemDesign' ? 'systemDesign' : 'custom';
 
     return (
-      <div
-        key={block.id}
-        id={block.id}
-        data-table-key={block.key}
-        className="surface-card overflow-hidden"
-      >
+      <div key={block.id} id={block.id} data-table-key={block.key} className="surface-card overflow-visible">
         {/* Desktop table */}
         <div className="hidden md:block overflow-x-auto">
           <table className="w-full border-collapse text-left t-13">
             <thead>
               <tr style={{ background: 'var(--surface-muted)', borderBottom: '1px solid var(--border)' }}>
-                {trackable && <th className="px-3 py-2 w-10" aria-label="Done" />}
+                {discreteTrackable && <th className="px-3 py-2 w-10" aria-label="Done" />}
                 {block.headers.map((h, i) => (
                   <th key={i} className="px-3 py-2 font-semibold" style={{ color: 'var(--text)' }}>
                     {h}
                   </th>
                 ))}
-                {editMode && <th className="px-3 py-2 font-semibold" style={{ color: 'var(--text)' }}>Edit</th>}
+                {(isCompositeDsa || isWeekTable || isRecordingTable) && (
+                  <th className="px-3 py-2 font-semibold" style={{ color: 'var(--text)' }}>
+                    Progress
+                  </th>
+                )}
+                {editMode && <th className="px-3 py-2 w-12" aria-label="Actions" />}
               </tr>
             </thead>
             <tbody className="divide-y" style={{ borderColor: 'var(--border)' }}>
-              {filteredRows.map((row) => {
+              {filteredRows.map((row, rowIdx) => {
                 const edit = data.edits[row.id];
                 const prog = data.progress[row.id];
                 const isDone = prog?.status === 'done' || isSolvedStatus(prog?.status);
@@ -200,6 +312,8 @@ export const PlanPage: React.FC = () => {
                 const changed = Boolean(
                   edit && (edit.hidden || edit.title || edit.target !== undefined || edit.date || edit.note)
                 );
+                const childInfo = getRowChildren(block.key, row.id);
+
                 return (
                   <tr
                     key={row.id}
@@ -209,11 +323,11 @@ export const PlanPage: React.FC = () => {
                       background: changed ? 'var(--accent-soft)' : 'transparent'
                     }}
                   >
-                    {trackable && (
+                    {discreteTrackable && (
                       <td className="px-2 py-1.5 align-top">
                         <button
                           type="button"
-                          onClick={() => void toggleRowDone(row.id, areaForTable)}
+                          onClick={() => void toggleItemDone(row.id, areaForTable)}
                           aria-label={`Toggle ${row.cells[0]?.text ?? row.id}`}
                           className="tap-target inline-flex items-center justify-center rounded-[8px] cursor-pointer"
                           style={{ background: 'transparent', border: 'none' }}
@@ -233,77 +347,45 @@ export const PlanPage: React.FC = () => {
                     )}
                     {row.cells.map((cell, ci) => (
                       <td key={ci} className="px-3 py-2 align-top break-words" style={{ color: 'var(--text)' }}>
-                        {renderCell(cell)}
+                        {renderCell(cell, ci, isMonthlyTarget, row.id)}
                         {ci === 0 && changed && (
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                            <span
-                              className="t-13 px-1.5 py-0.5 rounded-[6px] font-medium"
-                              style={{ background: 'var(--surface)', color: 'var(--accent)' }}
-                            >
-                              Changed
-                            </span>
-                            {edit?.target !== undefined && (
-                              <span className="t-13" style={{ color: 'var(--text-secondary)' }}>
-                                Target: {edit.target} (original: {row.cells[1]?.text})
-                              </span>
-                            )}
-                            {edit?.title && (
-                              <span className="t-13" style={{ color: 'var(--text-secondary)' }}>
-                                Override: {edit.title}
-                              </span>
-                            )}
-                            {edit?.date && (
-                              <span className="t-13" style={{ color: 'var(--text-secondary)' }}>
-                                Date: {edit.date}
-                              </span>
-                            )}
-                          </div>
+                          <span
+                            className="ml-2 t-13 px-1.5 py-0.5 rounded-[6px] font-medium"
+                            style={{ background: 'var(--surface)', color: 'var(--accent)' }}
+                          >
+                            Changed
+                          </span>
                         )}
                       </td>
                     ))}
+                    {isCompositeDsa && childInfo && (
+                      <td className="px-3 py-2 align-top whitespace-nowrap">
+                        <span className="t-13 font-medium" style={{ color: childInfo.solved === childInfo.total && childInfo.total > 0 ? 'var(--ok)' : 'var(--text-secondary)' }}>
+                          {childInfo.solved} / {childInfo.total}
+                        </span>
+                      </td>
+                    )}
+                    {isWeekTable && (
+                      <td className="px-3 py-2 align-top whitespace-nowrap t-13" style={{ color: 'var(--text-secondary)' }}>
+                        {getWeekDerivedLabel(rowIdx)}
+                      </td>
+                    )}
+                    {isRecordingTable && (
+                      <td className="px-3 py-2 align-top whitespace-nowrap t-13" style={{ color: 'var(--text-secondary)' }}>
+                        {getRecordingWeekBadge(rowIdx)}
+                      </td>
+                    )}
                     {editMode && (
-                      <td className="px-2 py-1.5 align-top whitespace-nowrap">
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            aria-label={`Edit ${row.cells[0]?.text ?? row.id}`}
-                            onClick={() =>
-                              setEditingRow({
-                                id: row.id,
-                                originalSummary: row.cells.map((c) => c.text).join(' · '),
-                                isMonthlyTarget,
-                                title: edit?.title ?? '',
-                                target: edit?.target !== undefined ? String(edit.target) : '',
-                                date: edit?.date ?? '',
-                                note: edit?.note ?? ''
-                              })
-                            }
-                            className="tap-target inline-flex items-center justify-center rounded-[8px] cursor-pointer"
-                            style={{ background: 'var(--surface)', color: 'var(--text)', border: '1px solid var(--border)' }}
-                          >
-                            <Pencil size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={hidden ? `Show ${row.id}` : `Hide ${row.id}`}
-                            onClick={() => void updatePlanEdit(row.id, { hidden: !hidden })}
-                            className="tap-target inline-flex items-center justify-center rounded-[8px] cursor-pointer"
-                            style={{ background: 'var(--surface)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
-                          >
-                            {hidden ? <Eye size={14} /> : <EyeOff size={14} />}
-                          </button>
-                          {changed && (
-                            <button
-                              type="button"
-                              aria-label={`Reset ${row.cells[0]?.text ?? row.id} to original`}
-                              onClick={() => void resetPlanEdit(row.id)}
-                              className="tap-target px-2 rounded-[8px] inline-flex items-center gap-1 t-13 cursor-pointer"
-                              style={{ background: 'var(--surface)', color: 'var(--danger)', border: '1px solid var(--border)' }}
-                            >
-                              <RotateCcw size={13} /> Reset
-                            </button>
-                          )}
-                        </div>
+                      <td className="px-2 py-1.5 align-top">
+                        {renderRowMenu(
+                          row.id,
+                          row.cells.map((c) => c.text).join(' · '),
+                          isMonthlyTarget,
+                          hidden,
+                          changed,
+                          edit,
+                          `d-${row.id}`
+                        )}
                       </td>
                     )}
                   </tr>
@@ -315,7 +397,7 @@ export const PlanPage: React.FC = () => {
 
         {/* Phone stacked rows (no sideways scroll) */}
         <div className="md:hidden divide-y" style={{ borderColor: 'var(--border)' }}>
-          {filteredRows.map((row) => {
+          {filteredRows.map((row, rowIdx) => {
             const edit = data.edits[row.id];
             const prog = data.progress[row.id];
             const isDone = prog?.status === 'done' || isSolvedStatus(prog?.status);
@@ -323,6 +405,8 @@ export const PlanPage: React.FC = () => {
             const changed = Boolean(
               edit && (edit.hidden || edit.title || edit.target !== undefined || edit.date || edit.note)
             );
+            const childInfo = getRowChildren(block.key, row.id);
+
             return (
               <div
                 key={row.id}
@@ -335,10 +419,10 @@ export const PlanPage: React.FC = () => {
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-1 min-w-0 flex-1">
-                    {trackable && (
+                    {discreteTrackable && (
                       <button
                         type="button"
-                        onClick={() => void toggleRowDone(row.id, areaForTable)}
+                        onClick={() => void toggleItemDone(row.id, areaForTable)}
                         aria-label={`Toggle ${row.cells[0]?.text ?? row.id}`}
                         className="tap-target -ml-2 -mt-2 inline-flex items-center justify-center rounded-[8px] shrink-0 cursor-pointer"
                         style={{ background: 'transparent', border: 'none' }}
@@ -361,12 +445,79 @@ export const PlanPage: React.FC = () => {
                           <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
                             {block.headers[ci]}:{' '}
                           </span>
-                          <span style={{ color: 'var(--text)' }}>{renderCell(cell)}</span>
+                          <span style={{ color: 'var(--text)' }}>
+                            {renderCell(cell, ci, isMonthlyTarget, row.id)}
+                          </span>
                         </div>
                       ))}
                     </div>
                   </div>
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    {isCompositeDsa && childInfo && (
+                      <span
+                        className="t-13 px-2 py-0.5 rounded-[6px] font-medium"
+                        style={{
+                          background:
+                            childInfo.solved === childInfo.total && childInfo.total > 0
+                              ? 'var(--ok-soft)'
+                              : 'var(--surface-muted)',
+                          color:
+                            childInfo.solved === childInfo.total && childInfo.total > 0
+                              ? 'var(--ok)'
+                              : 'var(--text-secondary)'
+                        }}
+                      >
+                        {childInfo.solved} / {childInfo.total}
+                      </span>
+                    )}
+                    {isRecordingTable && (
+                      <span className="t-13 px-2 py-0.5 rounded-[6px]" style={{ background: 'var(--surface-muted)', color: 'var(--text-secondary)' }}>
+                        {getRecordingWeekBadge(rowIdx)}
+                      </span>
+                    )}
+                    {editMode &&
+                      renderRowMenu(
+                        row.id,
+                        row.cells.map((c) => c.text).join(' · '),
+                        isMonthlyTarget,
+                        hidden,
+                        changed,
+                        edit,
+                        `m-${row.id}`
+                      )}
+                  </div>
                 </div>
+
+                {isWeekTable && (
+                  <p className="t-13" style={{ color: 'var(--text-secondary)' }}>
+                    {getWeekDerivedLabel(rowIdx)}
+                  </p>
+                )}
+
+                {/* Per-problem toggles on composite DSA day/week/month rows (single shared progress[p.id]!) */}
+                {isCompositeDsa && childInfo && childInfo.probs.length > 0 && childInfo.probs.length <= 10 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {childInfo.probs.map((p) => {
+                      const solved = isSolvedStatus(data.progress[p.id]?.status);
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => void toggleItemDone(p.id, 'dsa')}
+                          aria-label={solved ? `Undo LC ${p.number}` : `Mark LC ${p.number} solved`}
+                          className="tap-target px-2.5 rounded-[8px] inline-flex items-center gap-1 t-13 font-medium cursor-pointer"
+                          style={{
+                            background: solved ? 'var(--ok-soft)' : 'var(--surface-muted)',
+                            color: solved ? 'var(--ok)' : 'var(--text)',
+                            border: `1px solid ${solved ? 'var(--ok)' : 'var(--border)'}`
+                          }}
+                        >
+                          {solved && <Check size={13} />} LC {p.number}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {changed && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -376,66 +527,15 @@ export const PlanPage: React.FC = () => {
                     >
                       Changed
                     </span>
-                    {edit?.target !== undefined && (
-                      <span className="t-13" style={{ color: 'var(--text-secondary)' }}>
-                        New target: {edit.target} (original: {row.cells[1]?.text})
-                      </span>
-                    )}
-                    {edit?.title && (
-                      <span className="t-13" style={{ color: 'var(--text-secondary)' }}>
-                        Override: {edit.title}
-                      </span>
-                    )}
                     {edit?.date && (
                       <span className="t-13" style={{ color: 'var(--text-secondary)' }}>
-                        New date: {edit.date}
+                        Date: {edit.date}
                       </span>
                     )}
                     {edit?.hidden && (
                       <span className="t-13" style={{ color: 'var(--text-secondary)' }}>
                         Hidden
                       </span>
-                    )}
-                  </div>
-                )}
-
-                {editMode && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setEditingRow({
-                          id: row.id,
-                          originalSummary: row.cells.map((c) => c.text).join(' · '),
-                          isMonthlyTarget,
-                          title: edit?.title ?? '',
-                          target: edit?.target !== undefined ? String(edit.target) : '',
-                          date: edit?.date ?? '',
-                          note: edit?.note ?? ''
-                        })
-                      }
-                      className="tap-target px-3 rounded-[10px] inline-flex items-center gap-1 t-13 font-medium cursor-pointer"
-                      style={{ background: 'var(--surface)', color: 'var(--text)', border: '1px solid var(--border)' }}
-                    >
-                      <Pencil size={13} /> Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void updatePlanEdit(row.id, { hidden: !hidden })}
-                      className="tap-target px-3 rounded-[10px] inline-flex items-center gap-1 t-13 cursor-pointer"
-                      style={{ background: 'var(--surface)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
-                    >
-                      {hidden ? <><Eye size={13} /> Show</> : <><EyeOff size={13} /> Hide</>}
-                    </button>
-                    {changed && (
-                      <button
-                        type="button"
-                        onClick={() => void resetPlanEdit(row.id)}
-                        className="tap-target px-3 rounded-[10px] inline-flex items-center gap-1 t-13 cursor-pointer"
-                        style={{ background: 'var(--surface)', color: 'var(--danger)', border: '1px solid var(--border)' }}
-                      >
-                        <RotateCcw size={13} /> Reset to original
-                      </button>
                     )}
                   </div>
                 )}
@@ -511,7 +611,10 @@ export const PlanPage: React.FC = () => {
           )}
           <button
             type="button"
-            onClick={() => setEditMode((v) => !v)}
+            onClick={() => {
+              setEditMode((v) => !v);
+              setOpenMenuRowId(null);
+            }}
             className="tap-target px-3 rounded-[10px] inline-flex items-center gap-1 t-13 font-medium cursor-pointer"
             style={{
               background: editMode ? 'var(--accent)' : 'var(--surface)',
@@ -562,7 +665,7 @@ export const PlanPage: React.FC = () => {
 
       {editMode && (
         <p className="t-13 px-3 py-2 rounded-[10px]" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
-          Edit mode is on. Changes show beside the original text and edited targets update Today and Progress.
+          Edit mode is on. Edited targets update Today and DSA, with the original value shown beside them.
         </p>
       )}
 
