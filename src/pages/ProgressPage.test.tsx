@@ -18,7 +18,7 @@ function renderProgress(scenario: ScenarioId) {
 describe('Step 7 — Progress Screen', () => {
   it('renders honest status sentence, area table, SVG charts, edited target legend, forecast, and Sunday review', async () => {
     renderProgress('progress-demo');
-    expect(screen.getByText(/On track: 36 of 80 DSA problems solved/)).toBeInTheDocument();
+    expect(screen.getByText(/DSA 3 behind/)).toBeInTheDocument();
     expect(screen.getByRole('img', { name: /DSA line chart/ })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: /heatmap/ })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: /hours per week/ })).toBeInTheDocument();

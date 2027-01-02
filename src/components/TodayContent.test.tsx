@@ -61,6 +61,8 @@ describe('Today content review — 7 failing tests first', () => {
 
   it('4. includes overdue development videos first and shows Core CS in Did not fit today when 220m limit is hit', () => {
     const { unmount } = renderScenario('behind');
+    const devGroup = screen.getByRole('button', { name: /Dev videos 0 to 2, 1h/ });
+    fireEvent.click(devGroup);
     expect(screen.getByText(/Dev video 0:/)).toBeInTheDocument();
     expect(screen.getByText(/Dev video 1:/)).toBeInTheDocument();
     expect(screen.getByText(/Dev video 2:/)).toBeInTheDocument();

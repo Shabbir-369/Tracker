@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Download, Lock, LogOut, RotateCcw, Unlock, Upload } from 'lucide-react';
 import { useStore, type EditableJsonSection } from '../data/store';
 import { formatDayMonth } from '../domain/calculations';
+import { formatEventSummary, formatRestoreDescription } from '../domain/history';
 import { DEFAULT_ESTIMATES, type Estimates, type EventRecord } from '../domain/types';
 
 type SettingsTab = 'general' | 'history' | 'json';
@@ -181,6 +182,8 @@ export const SettingsPage: React.FC = () => {
   const [eventsLoading, setEventsLoading] = useState(false);
   const [eventsHasMore, setEventsHasMore] = useState(false);
   const [historyMsg, setHistoryMsg] = useState<string | null>(null);
+  const [expandedEventIds, setExpandedEventIds] = useState<Set<string>>(new Set());
+  const [confirmRestoreEvent, setConfirmRestoreEvent] = useState<EventRecord | null>(null);
 
   const loadFirstEvents = useCallback(async () => {
     setEventsLoading(true);
@@ -212,10 +215,23 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
-  const handleRestoreEvent = async (ev: EventRecord) => {
+  const toggleEventDetails = (id: string) => {
+    setExpandedEventIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!confirmRestoreEvent) return;
+    const ev = confirmRestoreEvent;
+    setConfirmRestoreEvent(null);
     try {
+      const label = formatEventSummary(ev);
       await restoreToEvent(ev);
-      setHistoryMsg(`Restored ${ev.path} by adding a new event.`);
+      setHistoryMsg(`Restored ${label}. A new history entry was added.`);
       await loadFirstEvents();
     } catch (err) {
       setHistoryMsg(err instanceof Error ? err.message : 'Could not restore this change.');
@@ -243,8 +259,11 @@ export const SettingsPage: React.FC = () => {
   }, [isHistoryUnlocked]);
 
   useEffect(() => {
-    if (tab !== 'json') return;
     setJsonStatus(null);
+  }, [tab, section]);
+
+  useEffect(() => {
+    if (tab !== 'json') return;
     if (section === 'events') {
       if (isHistoryUnlocked) {
         void loadEventsPage(100).then((list) => {
@@ -571,33 +590,49 @@ export const SettingsPage: React.FC = () => {
             </div>
           ) : (
             <div className="surface-card divide-y" style={{ borderColor: 'var(--border)' }}>
-              {events.map((ev) => (
-                <div key={ev.id} className="p-3 flex flex-col gap-2" style={{ borderColor: 'var(--border)' }}>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="t-15 font-medium break-words" style={{ color: 'var(--text)' }}>
-                        {ev.source}
-                      </p>
-                      <p className="t-13 break-all" style={{ color: 'var(--text-secondary)' }}>
-                        {ev.path} · {formatEventTime(ev.time)}
-                      </p>
+              {events.map((ev) => {
+                const detailsOpen = expandedEventIds.has(ev.id);
+                return (
+                  <div key={ev.id} className="p-3 flex flex-col gap-2" style={{ borderColor: 'var(--border)' }}>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="t-15 font-medium break-words" style={{ color: 'var(--text)' }}>
+                          {formatEventSummary(ev)}
+                        </p>
+                        <p className="t-13" style={{ color: 'var(--text-secondary)' }}>
+                          {formatEventTime(ev.time)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRestoreEvent(ev)}
+                        className="tap-target px-3 rounded-[10px] inline-flex items-center gap-1 t-13 font-medium cursor-pointer shrink-0"
+                        style={{ background: 'var(--surface-muted)', color: 'var(--text)', border: '1px solid var(--border)' }}
+                      >
+                        <RotateCcw size={14} /> Restore
+                      </button>
                     </div>
                     <button
                       type="button"
-                      onClick={() => void handleRestoreEvent(ev)}
-                      className="tap-target px-3 rounded-[10px] inline-flex items-center gap-1 t-13 font-medium cursor-pointer shrink-0"
-                      style={{ background: 'var(--surface-muted)', color: 'var(--text)', border: '1px solid var(--border)' }}
+                      onClick={() => toggleEventDetails(ev.id)}
+                      className="self-start t-13 font-medium cursor-pointer px-0 py-0.5"
+                      style={{ background: 'transparent', color: 'var(--accent)', border: 'none' }}
                     >
-                      <RotateCcw size={14} /> Restore
+                      {detailsOpen ? 'Hide details' : 'Details'}
                     </button>
+                    {detailsOpen && (
+                      <div className="t-13 px-2.5 py-2 rounded-[8px] break-words font-mono flex flex-col gap-1" style={{ background: 'var(--bg)', color: 'var(--text-secondary)' }}>
+                        <span>Path: {ev.path} ({ev.source})</span>
+                        <span>
+                          <span>{formatCompactValue(ev.oldValue)}</span>
+                          <span className="mx-1.5">→</span>
+                          <span style={{ color: 'var(--text)' }}>{formatCompactValue(ev.newValue)}</span>
+                        </span>
+                      </div>
+                    )}
                   </div>
-                  <div className="t-13 px-2.5 py-1.5 rounded-[8px] break-words font-mono" style={{ background: 'var(--bg)', color: 'var(--text-secondary)' }}>
-                    <span>{formatCompactValue(ev.oldValue)}</span>
-                    <span className="mx-1.5">→</span>
-                    <span style={{ color: 'var(--text)' }}>{formatCompactValue(ev.newValue)}</span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
           {eventsHasMore && (
@@ -703,6 +738,47 @@ export const SettingsPage: React.FC = () => {
             </div>
           )}
         </section>
+      )}
+      {/* Restore confirmation modal */}
+      {confirmRestoreEvent && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ background: 'rgba(15,20,30,0.45)' }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm restore"
+          onClick={() => setConfirmRestoreEvent(null)}
+        >
+          <div
+            className="surface-card w-full max-w-sm p-4 flex flex-col gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 className="t-18 font-semibold" style={{ color: 'var(--text)' }}>
+              Confirm restore
+            </h2>
+            <p className="t-15" style={{ color: 'var(--text)' }}>
+              {formatRestoreDescription(confirmRestoreEvent)}
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmRestoreEvent(null)}
+                className="tap-target px-4 rounded-[10px] cursor-pointer"
+                style={{ background: 'var(--surface-muted)', color: 'var(--text)', border: 'none' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmRestore()}
+                className="tap-target px-4 rounded-[10px] font-medium cursor-pointer"
+                style={{ background: 'var(--accent)', color: 'var(--accent-text)', border: 'none' }}
+              >
+                Confirm restore
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

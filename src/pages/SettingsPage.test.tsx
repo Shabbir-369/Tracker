@@ -29,12 +29,13 @@ describe('Step 7 — Settings Screen', () => {
     expect(await screen.findByText('Settings saved')).toBeInTheDocument();
   });
 
-  it('loads History events and supports Restore by adding a new entry', async () => {
+  it('loads History events in plain words and supports confirmed Restore by adding a new entry', async () => {
     renderSettings('/settings?tab=history');
-    expect(await screen.findByText('progress/lc-75', { exact: false })).toBeInTheDocument();
+    expect(await screen.findByText('Sort Colors: Attempted to Solved')).toBeInTheDocument();
     const restoreBtns = screen.getAllByRole('button', { name: 'Restore' });
     fireEvent.click(restoreBtns[0]!);
-    expect(await screen.findByText(/Restored progress\/lc-75 by adding a new event/)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm restore' }));
+    expect(await screen.findByText(/Restored Sort Colors: Attempted to Solved/)).toBeInTheDocument();
   });
 
   it('keeps JSON editor history locked until exact UNLOCK is typed', async () => {

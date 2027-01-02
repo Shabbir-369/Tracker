@@ -488,7 +488,7 @@ export interface MilestoneInfo {
   expectedPctByToday: number;
 }
 
-const MONTH_ENDS = [
+export const MONTH_ENDS = [
   '2027-01-31',
   '2027-02-28',
   '2027-03-31',
@@ -498,6 +498,35 @@ const MONTH_ENDS = [
   '2027-07-31',
   '2027-08-31'
 ];
+
+export interface MonthlyTargetInfo {
+  id: string;
+  monthIndex: number; // 1..8
+  monthLabel: string;
+  startDate: string;
+  endDate: string;
+  originalTarget: number;
+  effectiveTarget: number;
+  isEdited: boolean;
+  milestoneText: string;
+  sqlTarget: string;
+  aptTarget: string;
+  mocksTarget: string;
+  appsTarget: string;
+}
+
+export interface TargetCurvePoint {
+  date: string;
+  originalCumulative: number;
+  editedCumulative: number;
+}
+
+export interface TargetCurve {
+  months: MonthlyTargetInfo[];
+  points: TargetCurvePoint[];
+  byDate: Map<string, TargetCurvePoint>;
+  hasEditedTarget: boolean;
+}
 
 function parseMonthTarget(text: string): number {
   const m = /(\d+)/.exec(text);
@@ -531,22 +560,99 @@ function countNewProblemsOnDate(date: string, edits: Record<string, PlanItemEdit
   return probs.filter((p) => !edits[p.id]?.hidden).length;
 }
 
+/**
+ * SINGLE source of truth for original + edited DSA targets across Today,
+ * Progress headline, By area table, Milestones table, and DSA line chart.
+ */
+export function getTargetCurve(
+  _profile: Profile,
+  edits: Record<string, PlanItemEdit> = {}
+): TargetCurve {
+  const monthRows = PLAN.tables.monthlyTargets.rows;
+  const months: MonthlyTargetInfo[] = monthRows.map((row, idx) => {
+    const orig = parseMonthTarget(row.cells[1]?.text ?? '450');
+    const eff = typeof edits[row.id]?.target === 'number' ? edits[row.id]!.target! : orig;
+    return {
+      id: row.id,
+      monthIndex: idx + 1,
+      monthLabel: row.cells[0]?.text ?? '',
+      startDate: `2027-${String(idx + 1).padStart(2, '0')}-01`,
+      endDate: MONTH_ENDS[idx] ?? ROADMAP_END,
+      originalTarget: orig,
+      effectiveTarget: eff,
+      isEdited: eff !== orig,
+      milestoneText: row.cells[6]?.text ?? '',
+      sqlTarget: row.cells[2]?.text ?? '0',
+      aptTarget: row.cells[3]?.text ?? '0',
+      mocksTarget: row.cells[4]?.text ?? '0',
+      appsTarget: row.cells[5]?.text ?? '0'
+    };
+  });
+
+  const points: TargetCurvePoint[] = [];
+  const byDate = new Map<string, TargetCurvePoint>();
+  let origRunning = 0;
+  let prevOrigEnd = 0;
+  let prevEffEnd = 0;
+
+  for (const m of months) {
+    const mDates = listDatesInRange(m.startDate, m.endDate);
+    const dailyOrigCounts = mDates.map((d) => (d < '2027-08-01' ? countNewProblemsOnDate(d, {}) : 0));
+    const monthOrigSum = dailyOrigCounts.reduce((a, b) => a + b, 0);
+    const effDelta = m.effectiveTarget - prevEffEnd;
+    let inMonthOrig = 0;
+
+    mDates.forEach((d, idx) => {
+      inMonthOrig += dailyOrigCounts[idx]!;
+      origRunning += dailyOrigCounts[idx]!;
+      let editedCum: number;
+      if (m.monthIndex === 8) {
+        editedCum = m.effectiveTarget;
+      } else if (!m.isEdited && prevEffEnd === prevOrigEnd) {
+        editedCum = origRunning;
+      } else if (monthOrigSum > 0) {
+        editedCum = Math.round(prevEffEnd + (effDelta * inMonthOrig) / monthOrigSum);
+      } else {
+        editedCum = Math.round(prevEffEnd + (effDelta * (idx + 1)) / Math.max(1, mDates.length));
+      }
+      const pt: TargetCurvePoint = {
+        date: d,
+        originalCumulative: origRunning,
+        editedCumulative: editedCum
+      };
+      points.push(pt);
+      byDate.set(d, pt);
+    });
+
+    prevOrigEnd = m.originalTarget;
+    prevEffEnd = m.effectiveTarget;
+  }
+
+  return {
+    months,
+    points,
+    byDate,
+    hasEditedTarget: months.some((m) => m.isEdited)
+  };
+}
+
 function computeDueAndDaysBehind(
   yesterday: string,
   solvedBeforeToday: number,
-  edits: Record<string, PlanItemEdit>
+  curve: TargetCurve
 ): { dueByYesterday: number; daysBehind: number } {
   if (yesterday < ROADMAP_START) return { dueByYesterday: 0, daysBehind: 0 };
   const clampedY = yesterday > ROADMAP_END ? ROADMAP_END : yesterday;
-  let dueByYesterday = 0;
+  const dueByYesterday = curve.byDate.get(clampedY)?.editedCumulative ?? 0;
+  if (dueByYesterday <= solvedBeforeToday) return { dueByYesterday, daysBehind: 0 };
+
   let lastOnTrackDate = '';
-  for (const d of listDatesInRange(ROADMAP_START, clampedY)) {
-    dueByYesterday += countNewProblemsOnDate(d, edits);
-    if (dueByYesterday <= solvedBeforeToday) {
-      lastOnTrackDate = d;
+  for (const pt of curve.points) {
+    if (pt.date > clampedY) break;
+    if (pt.editedCumulative <= solvedBeforeToday) {
+      lastOnTrackDate = pt.date;
     }
   }
-  if (dueByYesterday <= solvedBeforeToday) return { dueByYesterday, daysBehind: 0 };
   const daysBehind = lastOnTrackDate
     ? diffDays(clampedY, lastOnTrackDate)
     : diffDays(clampedY, ROADMAP_START) + 1;
@@ -584,15 +690,15 @@ export function computeMilestoneState(
 ): MilestoneInfo {
   const clamped = clampToRoadmap(date);
   const monthIdx = Math.min(8, Math.max(1, Number(clamped.slice(5, 7))));
-  const row = PLAN.tables.monthlyTargets.rows[monthIdx - 1]!;
-  const endDate = MONTH_ENDS[monthIdx - 1]!;
-  const editTarget = edits[row.id]?.target;
-  const target = typeof editTarget === 'number' ? editTarget : parseMonthTarget(row.cells[1]?.text ?? '450');
+  const curve = getTargetCurve(profile, edits);
+  const mInfo = curve.months[monthIdx - 1]!;
+  const target = mInfo.effectiveTarget;
+  const endDate = mInfo.endDate;
 
   const solvedBeforeToday = countSolvedBeforeDate(progress, clamped);
   const solvedTotal = countSolvedNewProblems(progress);
   const yesterday = addDays(clamped, -1);
-  const { dueByYesterday, daysBehind } = computeDueAndDaysBehind(yesterday, solvedBeforeToday, edits);
+  const { dueByYesterday, daysBehind } = computeDueAndDaysBehind(yesterday, solvedBeforeToday, curve);
   const behind = Math.max(0, dueByYesterday - solvedBeforeToday);
   const remaining = Math.max(0, target - solvedTotal);
   const daysLeftIncludingToday = Math.max(1, diffDays(endDate, clamped) + 1);
@@ -605,13 +711,12 @@ export function computeMilestoneState(
     todayPlannedCount
   );
 
-  const nextRow = PLAN.tables.monthlyTargets.rows[Math.min(7, monthIdx)]!;
-  const nextEnd = MONTH_ENDS[Math.min(7, monthIdx)]!;
+  const nextInfo = curve.months[Math.min(7, monthIdx)]!;
   const expectedPctByToday = target > 0 ? Math.min(100, Math.round((dueByYesterday / target) * 100)) : 0;
 
   return {
     monthIndex: monthIdx,
-    label: row.cells[6]?.text ?? `Month ${monthIdx}`,
+    label: mInfo.milestoneText || `Month ${monthIdx}`,
     endDate,
     target,
     solvedTotal,
@@ -623,8 +728,8 @@ export function computeMilestoneState(
     daysLeftIncludingToday,
     todayPlannedCount,
     dailyNumber,
-    nextMilestoneLabel: nextRow.cells[6]?.text ?? '',
-    nextMilestoneEndDate: nextEnd,
+    nextMilestoneLabel: nextInfo.milestoneText,
+    nextMilestoneEndDate: nextInfo.endDate,
     expectedPctByToday
   };
 }
@@ -719,6 +824,90 @@ export function computeWeekResolveTarget(wkDates: readonly string[]): number {
   }, 0);
 }
 
+export interface WeekAreaTargets {
+  weekNumber: number;
+  start: string;
+  end: string;
+  dsa: number;
+  resolve: number;
+  development: number;
+  recording: number;
+  coreCs: number;
+  aptitude: number;
+  sql: number;
+  applications: number;
+  isResumeWeek: boolean;
+}
+
+function weekHasCoreCsItem(weekNumber: number): boolean {
+  for (const row of PLAN.tables.coreCs.rows) {
+    const wkText = (row.cells[0]?.text ?? '').trim();
+    const range = /^(\d+)\s*[–-]\s*(\d+)$/.exec(wkText);
+    if (range) {
+      if (weekNumber >= Number(range[1]) && weekNumber <= Number(range[2])) return true;
+    } else if (/^\d+$/.test(wkText) && Number(wkText) === weekNumber) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * SINGLE source of truth for weekly area targets and units across both
+ * Today ("This week") and Progress ("By area").
+ * Units: DSA problems, re-solves, dev videos, recordings, Core CS items,
+ * aptitude questions, SQL questions, applications (excluding Week 1 Resume).
+ */
+export function getWeekAreaTargets(
+  weekNumber: number,
+  profile: Profile,
+  edits: Record<string, PlanItemEdit>
+): WeekAreaTargets {
+  const start = weekNumber === 1 ? '2027-01-01' : addDays('2027-01-11', (weekNumber - 2) * 7);
+  const rawEnd = weekNumber === 1 ? '2027-01-10' : addDays(start, 6);
+  const end = rawEnd > ROADMAP_END && start <= ROADMAP_END ? ROADMAP_END : rawEnd;
+  const wkDates = listDatesInRange(start, end);
+  const inPlanTable = weekNumber >= 1 && weekNumber <= 17;
+
+  let dsa = 0;
+  let recording = 0;
+  let hasDevDay = false;
+  for (const d of wkDates) {
+    const dp = getDailyPlan(d, profile, edits);
+    dsa += dp.newProblems.length;
+    if (dp.recording) recording += 1;
+    if (isAreaTodayByRoutine('development', d) && inPlanTable) hasDevDay = true;
+  }
+  const development = hasDevDay ? getDevVideosForWeek(weekNumber).length : 0;
+  const resolve = computeWeekResolveTarget(wkDates);
+
+  const sqlAptRow = inPlanTable ? PLAN.tables.sqlAndAptitude.rows[weekNumber - 1] : undefined;
+  const prevSqlRow = inPlanTable && weekNumber > 1 ? PLAN.tables.sqlAndAptitude.rows[weekNumber - 2] : undefined;
+  const sql = Math.max(0, Number(sqlAptRow?.cells[1]?.text ?? 0) - Number(prevSqlRow?.cells[1]?.text ?? 0));
+  const aptitude = Number(sqlAptRow?.cells[3]?.text ?? 0);
+  const coreCs = weekHasCoreCsItem(weekNumber) ? 1 : 0;
+
+  const wkRow = inPlanTable ? PLAN.tables.weekByWeek.rows[weekNumber - 1] : undefined;
+  const appText = (wkRow?.cells[6]?.text ?? '').trim();
+  const isResumeWeek = appText.toLowerCase() === 'resume';
+  const applications = isResumeWeek ? 1 : /^\d+$/.test(appText) ? Number(appText) : 0;
+
+  return {
+    weekNumber,
+    start,
+    end,
+    dsa,
+    resolve,
+    development,
+    recording,
+    coreCs,
+    aptitude,
+    sql,
+    applications,
+    isResumeWeek
+  };
+}
+
 export function computeWeekSummary(
   date: string,
   profile: Profile,
@@ -728,28 +917,8 @@ export function computeWeekSummary(
 ): { week: WeekInfo; areas: WeekAreaSummary[] } {
   const week = getWeekInfo(date);
   const wkDates = listDatesInRange(week.start, week.end);
-
-  let dsaTarget = 0;
-  let recTarget = 0;
-  let hasDevDay = false;
-  for (const d of wkDates) {
-    const dp = getDailyPlan(d, profile, edits);
-    dsaTarget += dp.newProblems.length;
-    if (dp.recording) recTarget += 1;
-    if (isAreaTodayByRoutine('development', d) && week.inPlanTable) hasDevDay = true;
-  }
-  const weekDevVideos = hasDevDay ? getDevVideosForWeek(week.weekNumber) : [];
-  const devTarget = weekDevVideos.length;
-  const resolveTarget = computeWeekResolveTarget(wkDates);
-
-  const sqlAptRow = week.inPlanTable ? PLAN.tables.sqlAndAptitude.rows[week.weekNumber - 1] : undefined;
-  const prevSqlRow = week.inPlanTable && week.weekNumber > 1 ? PLAN.tables.sqlAndAptitude.rows[week.weekNumber - 2] : undefined;
-  const sqlTarget = Math.max(0, Number(sqlAptRow?.cells[1]?.text ?? 0) - Number(prevSqlRow?.cells[1]?.text ?? 0));
-  const aptTarget = Number(sqlAptRow?.cells[3]?.text ?? 0);
-  const wkRow = week.inPlanTable ? PLAN.tables.weekByWeek.rows[week.weekNumber - 1] : undefined;
-  const appText = (wkRow?.cells[6]?.text ?? '').trim();
-  const isResumeWeek = appText.toLowerCase() === 'resume';
-  const appTarget = isResumeWeek ? 1 : /^\d+$/.test(appText) ? Number(appText) : 0;
+  const targets = getWeekAreaTargets(week.weekNumber, profile, edits);
+  const weekDevVideos = targets.development > 0 ? getDevVideosForWeek(week.weekNumber) : [];
 
   // Done counts derived strictly from tasks/progress in this week (custom tasks excluded!)
   const doneByArea = new Map<TaskArea, number>();
@@ -760,7 +929,7 @@ export function computeWeekSummary(
       }
     }
   }
-  if (isResumeWeek && progress['week-01-resume']?.status === 'done') {
+  if (targets.isResumeWeek && progress['week-01-resume']?.status === 'done') {
     doneByArea.set('applications', Math.max(doneByArea.get('applications') ?? 0, 1));
   }
   // Include DSA progress solved this week
@@ -779,15 +948,21 @@ export function computeWeekSummary(
   ).length;
   doneByArea.set('development', Math.max(doneByArea.get('development') ?? 0, devDoneFromProgress));
 
+  // Include Core CS item marked done in progress
+  const coreRow = PLAN.tables.coreCs.rows[week.weekNumber - 1];
+  if (coreRow && progress[coreRow.id]?.status === 'done') {
+    doneByArea.set('coreCs', Math.max(doneByArea.get('coreCs') ?? 0, 1));
+  }
+
   const rawAreas: WeekAreaSummary[] = [
-    { area: 'dsa', label: 'DSA new', target: dsaTarget, done: doneByArea.get('dsa') ?? 0, left: Math.max(0, dsaTarget - (doneByArea.get('dsa') ?? 0)), isTodayArea: isAreaTodayByRoutine('dsa', date) },
-    { area: 'resolve', label: 'Re-solves', target: resolveTarget, done: doneByArea.get('resolve') ?? 0, left: Math.max(0, resolveTarget - (doneByArea.get('resolve') ?? 0)), isTodayArea: isAreaTodayByRoutine('resolve', date) },
-    { area: 'development', label: 'Development', target: devTarget, done: doneByArea.get('development') ?? 0, left: Math.max(0, devTarget - (doneByArea.get('development') ?? 0)), isTodayArea: isAreaTodayByRoutine('development', date) },
-    { area: 'recording', label: 'Recording', target: recTarget, done: doneByArea.get('recording') ?? 0, left: Math.max(0, recTarget - (doneByArea.get('recording') ?? 0)), isTodayArea: isAreaTodayByRoutine('recording', date) },
-    { area: 'coreCs', label: 'Core CS', target: 2, done: doneByArea.get('coreCs') ?? 0, left: Math.max(0, 2 - (doneByArea.get('coreCs') ?? 0)), isTodayArea: isAreaTodayByRoutine('coreCs', date) },
-    { area: 'aptitude', label: 'Aptitude', target: aptTarget, done: doneByArea.get('aptitude') ?? 0, left: Math.max(0, aptTarget - (doneByArea.get('aptitude') ?? 0)), isTodayArea: isAreaTodayByRoutine('aptitude', date) },
-    { area: 'sql', label: 'SQL', target: sqlTarget, done: doneByArea.get('sql') ?? 0, left: Math.max(0, sqlTarget - (doneByArea.get('sql') ?? 0)), isTodayArea: isAreaTodayByRoutine('sql', date) },
-    { area: 'applications', label: isResumeWeek ? 'Resume' : 'Applications', target: appTarget, done: doneByArea.get('applications') ?? 0, left: Math.max(0, appTarget - (doneByArea.get('applications') ?? 0)), isTodayArea: isAreaTodayByRoutine('applications', date) }
+    { area: 'dsa', label: 'DSA new', target: targets.dsa, done: doneByArea.get('dsa') ?? 0, left: Math.max(0, targets.dsa - (doneByArea.get('dsa') ?? 0)), isTodayArea: isAreaTodayByRoutine('dsa', date) },
+    { area: 'resolve', label: 'Re-solves', target: targets.resolve, done: doneByArea.get('resolve') ?? 0, left: Math.max(0, targets.resolve - (doneByArea.get('resolve') ?? 0)), isTodayArea: isAreaTodayByRoutine('resolve', date) },
+    { area: 'development', label: 'Development', target: targets.development, done: doneByArea.get('development') ?? 0, left: Math.max(0, targets.development - (doneByArea.get('development') ?? 0)), isTodayArea: isAreaTodayByRoutine('development', date) },
+    { area: 'recording', label: 'Recording', target: targets.recording, done: doneByArea.get('recording') ?? 0, left: Math.max(0, targets.recording - (doneByArea.get('recording') ?? 0)), isTodayArea: isAreaTodayByRoutine('recording', date) },
+    { area: 'coreCs', label: 'Core CS', target: targets.coreCs, done: doneByArea.get('coreCs') ?? 0, left: Math.max(0, targets.coreCs - (doneByArea.get('coreCs') ?? 0)), isTodayArea: isAreaTodayByRoutine('coreCs', date) },
+    { area: 'aptitude', label: 'Aptitude', target: targets.aptitude, done: doneByArea.get('aptitude') ?? 0, left: Math.max(0, targets.aptitude - (doneByArea.get('aptitude') ?? 0)), isTodayArea: isAreaTodayByRoutine('aptitude', date) },
+    { area: 'sql', label: 'SQL', target: targets.sql, done: doneByArea.get('sql') ?? 0, left: Math.max(0, targets.sql - (doneByArea.get('sql') ?? 0)), isTodayArea: isAreaTodayByRoutine('sql', date) },
+    { area: 'applications', label: targets.isResumeWeek ? 'Resume' : 'Applications', target: targets.applications, done: doneByArea.get('applications') ?? 0, left: Math.max(0, targets.applications - (doneByArea.get('applications') ?? 0)), isTodayArea: isAreaTodayByRoutine('applications', date) }
   ];
   const areas = rawAreas.filter((a) => a.target > 0 || a.done > 0);
 

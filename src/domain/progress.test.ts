@@ -31,8 +31,8 @@ describe('Step 7 — Progress calculations (single source of truth with Today)',
 
     const dsaRow = report.areaGaps.find((r) => r.area === 'dsa')!;
     expect(dsaRow.targetByToday).toBe(ms.dueByYesterday);
-    expect(dsaRow.done).toBe(ms.solvedTotal);
-    expect(dsaRow.gap).toBe(ms.solvedTotal - ms.dueByYesterday);
+    expect(dsaRow.done).toBe(ms.solvedBeforeToday);
+    expect(dsaRow.gap).toBe(-ms.behind);
     expect(report.statusSentence).toContain(`${ms.behind}`);
     expect(report.statusSentence).toContain(`${ms.dailyNumber} a day`);
   });

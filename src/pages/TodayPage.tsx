@@ -5,6 +5,7 @@ import {
   Play,
   Plus,
   CalendarClock,
+  ChevronDown,
   ChevronRight,
   RotateCcw
 } from 'lucide-react';
@@ -71,6 +72,7 @@ export const TodayPage: React.FC = () => {
   const [editMinutes, setEditMinutes] = useState(30);
   const [expandedArea, setExpandedArea] = useState<TaskArea | null>(null);
   const [showCompleted, setShowCompleted] = useState(false);
+  const [devGroupExpanded, setDevGroupExpanded] = useState(false);
 
   const dailyPlan = useMemo(
     () => getDailyPlan(today, data.profile, data.edits),
@@ -236,6 +238,187 @@ export const TodayPage: React.FC = () => {
     () => Object.values(data.applications).filter((a) => isFollowUpDue(a, today)),
     [data.applications, today]
   );
+
+  const formatDurationShort = (totalMin: number): string => {
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    if (h > 0 && m > 0) return `${h}h ${m}m`;
+    if (h > 0) return `${h}h`;
+    return `${m}m`;
+  };
+
+  const devTasks = tasks.filter((t) => t.area === 'development');
+  const shouldGroupDev = devTasks.length >= 2;
+  const devGroupLabel = useMemo(() => {
+    if (!shouldGroupDev) return '';
+    const nums = devTasks
+      .map((t) => {
+        const m = /^dev-lec-(\d+)$/.exec(t.sourceId ?? '');
+        return m ? Number(m[1]) : null;
+      })
+      .filter((n): n is number => n !== null)
+      .sort((a, b) => a - b);
+    const totalMin = devTasks.reduce((s, t) => s + t.minutes, 0);
+    const dur = formatDurationShort(totalMin);
+    if (nums.length === devTasks.length && nums.length >= 2) {
+      const contiguous = nums.every((n, i) => i === 0 || n === nums[i - 1]! + 1);
+      if (contiguous) {
+        return `Dev videos ${nums[0]} to ${nums[nums.length - 1]}, ${dur}`;
+      }
+      return `Dev videos ${nums.join(', ')}, ${dur}`;
+    }
+    return `Dev videos (${devTasks.length}), ${dur}`;
+  }, [shouldGroupDev, devTasks]);
+
+  const devGroupDoneCount = devTasks.filter((t) => t.state === 'done').length;
+
+  const renderTaskRow = (task: TaskRecord, nested = false) => {
+    const isDone = task.state === 'done';
+    const isSkipped = task.state === 'skipped';
+    const menuOpen = menuTaskId === task.id;
+    return (
+      <div
+        key={task.id}
+        className={`${nested ? 'pl-8 pr-2' : 'px-2'} py-1.5 flex items-center gap-1 relative`}
+        style={{ borderColor: 'var(--border)', background: nested ? 'var(--bg)' : 'transparent' }}
+      >
+        <button
+          type="button"
+          onClick={() => void toggleTaskDone(today, task)}
+          aria-label={isDone ? `Undo ${task.title}` : `Mark ${task.title} done`}
+          className="tap-target inline-flex items-center justify-center rounded-[10px] shrink-0 cursor-pointer"
+          style={{ background: 'transparent', border: 'none' }}
+        >
+          <span
+            className="w-5 h-5 rounded-[6px] flex items-center justify-center border"
+            style={{
+              background: isDone ? 'var(--ok)' : 'transparent',
+              borderColor: isDone ? 'var(--ok)' : 'var(--border)',
+              color: '#FFFFFF'
+            }}
+          >
+            {isDone && <Check size={14} />}
+          </span>
+        </button>
+
+        <div className="min-w-0 flex-1 py-1">
+          <p
+            className="t-15 leading-snug break-words"
+            style={{
+              color: isDone || isSkipped ? 'var(--text-secondary)' : 'var(--text)',
+              textDecoration: isDone ? 'line-through' : 'none'
+            }}
+          >
+            {task.title}
+          </p>
+          <p className="t-13" style={{ color: 'var(--text-secondary)' }}>
+            {task.minutes}m{isSkipped ? ` · Skipped${task.skipReason ? `: ${task.skipReason}` : ''}` : ''}
+          </p>
+        </div>
+
+        {!isDone && !isSkipped && (
+          <button
+            type="button"
+            onClick={() =>
+              void startTimer({
+                sourceId: task.sourceId,
+                taskId: task.id,
+                date: today,
+                title: task.title,
+                area: task.area,
+                estimateMinutes: task.minutes
+              })
+            }
+            aria-label={`Start timer for ${task.title}`}
+            className="tap-target inline-flex items-center justify-center rounded-[10px] shrink-0 cursor-pointer"
+            style={{ background: 'transparent', color: 'var(--accent)', border: 'none' }}
+          >
+            <Play size={16} />
+          </button>
+        )}
+
+        {isDone && (
+          <button
+            type="button"
+            onClick={() => void toggleTaskDone(today, task)}
+            className="tap-target px-2 rounded-[10px] inline-flex items-center gap-1 t-13 shrink-0 cursor-pointer"
+            style={{ background: 'transparent', color: 'var(--text-secondary)', border: 'none' }}
+          >
+            <RotateCcw size={14} /> Undo
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setMenuTaskId(menuOpen ? null : task.id)}
+          aria-label={`More options for ${task.title}`}
+          className="tap-target inline-flex items-center justify-center rounded-[10px] shrink-0 cursor-pointer"
+          style={{ background: 'transparent', color: 'var(--text-secondary)', border: 'none' }}
+        >
+          <MoreHorizontal size={18} />
+        </button>
+
+        {menuOpen && (
+          <div
+            className="surface-card absolute right-2 top-12 z-30 w-48 py-1 flex flex-col"
+            role="menu"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setEditingTask(task);
+                setEditTitle(task.title);
+                setEditMinutes(task.minutes);
+                setMenuTaskId(null);
+              }}
+              className="tap-target px-3 text-left t-15 cursor-pointer"
+              style={{ background: 'transparent', color: 'var(--text)', border: 'none' }}
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                void moveTaskToDate(today, addDays(today, 1), task);
+                setMenuTaskId(null);
+              }}
+              className="tap-target px-3 text-left t-15 cursor-pointer"
+              style={{ background: 'transparent', color: 'var(--text)', border: 'none' }}
+            >
+              Move to tomorrow
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setSkippingTask(task);
+                setSkipReason('');
+                setMenuTaskId(null);
+              }}
+              className="tap-target px-3 text-left t-15 cursor-pointer"
+              style={{ background: 'transparent', color: 'var(--text)', border: 'none' }}
+            >
+              Skip with reason
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                void removeTask(today, task.id);
+                setMenuTaskId(null);
+              }}
+              className="tap-target px-3 text-left t-15 cursor-pointer"
+              style={{ background: 'transparent', color: 'var(--danger)', border: 'none' }}
+            >
+              Remove
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const finishedMinutesToday = doneTasks.reduce((s, t) => s + t.minutes, 0);
 
@@ -426,153 +609,52 @@ export const TodayPage: React.FC = () => {
             </div>
           ) : (
           <div className="surface-card divide-y" style={{ borderColor: 'var(--border)' }}>
-            {tasks.map((task) => {
-              const isDone = task.state === 'done';
-              const isSkipped = task.state === 'skipped';
-              const menuOpen = menuTaskId === task.id;
-              return (
-                <div
-                  key={task.id}
-                  className="px-2 py-1.5 flex items-center gap-1 relative"
-                  style={{ borderColor: 'var(--border)' }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => void toggleTaskDone(today, task)}
-                    aria-label={isDone ? `Undo ${task.title}` : `Mark ${task.title} done`}
-                    className="tap-target inline-flex items-center justify-center rounded-[10px] shrink-0 cursor-pointer"
-                    style={{ background: 'transparent', border: 'none' }}
-                  >
-                    <span
-                      className="w-5 h-5 rounded-[6px] flex items-center justify-center border"
-                      style={{
-                        background: isDone ? 'var(--ok)' : 'transparent',
-                        borderColor: isDone ? 'var(--ok)' : 'var(--border)',
-                        color: '#FFFFFF'
-                      }}
-                    >
-                      {isDone && <Check size={14} />}
-                    </span>
-                  </button>
-
-                  <div className="min-w-0 flex-1 py-1">
-                    <p
-                      className="t-15 leading-snug break-words"
-                      style={{
-                        color: isDone || isSkipped ? 'var(--text-secondary)' : 'var(--text)',
-                        textDecoration: isDone ? 'line-through' : 'none'
-                      }}
-                    >
-                      {task.title}
-                    </p>
-                    <p className="t-13" style={{ color: 'var(--text-secondary)' }}>
-                      {task.minutes}m{isSkipped ? ` · Skipped${task.skipReason ? `: ${task.skipReason}` : ''}` : ''}
-                    </p>
-                  </div>
-
-                  {!isDone && !isSkipped && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void startTimer({
-                          sourceId: task.sourceId,
-                          taskId: task.id,
-                          date: today,
-                          title: task.title,
-                          area: task.area,
-                          estimateMinutes: task.minutes
-                        })
-                      }
-                      aria-label={`Start timer for ${task.title}`}
-                      className="tap-target inline-flex items-center justify-center rounded-[10px] shrink-0 cursor-pointer"
-                      style={{ background: 'transparent', color: 'var(--accent)', border: 'none' }}
-                    >
-                      <Play size={16} />
-                    </button>
-                  )}
-
-                  {isDone && (
-                    <button
-                      type="button"
-                      onClick={() => void toggleTaskDone(today, task)}
-                      className="tap-target px-2 rounded-[10px] inline-flex items-center gap-1 t-13 shrink-0 cursor-pointer"
-                      style={{ background: 'transparent', color: 'var(--text-secondary)', border: 'none' }}
-                    >
-                      <RotateCcw size={14} /> Undo
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => setMenuTaskId(menuOpen ? null : task.id)}
-                    aria-label={`More options for ${task.title}`}
-                    className="tap-target inline-flex items-center justify-center rounded-[10px] shrink-0 cursor-pointer"
-                    style={{ background: 'transparent', color: 'var(--text-secondary)', border: 'none' }}
-                  >
-                    <MoreHorizontal size={18} />
-                  </button>
-
-                  {menuOpen && (
-                    <div
-                      className="surface-card absolute right-2 top-12 z-30 w-48 py-1 flex flex-col"
-                      role="menu"
-                    >
+            {(() => {
+              let devGroupRendered = false;
+              return tasks.map((task) => {
+                if (shouldGroupDev && task.area === 'development') {
+                  if (devGroupRendered) return null;
+                  devGroupRendered = true;
+                  return (
+                    <div key="dev-video-group" style={{ borderColor: 'var(--border)' }}>
                       <button
                         type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setEditingTask(task);
-                          setEditTitle(task.title);
-                          setEditMinutes(task.minutes);
-                          setMenuTaskId(null);
-                        }}
-                        className="tap-target px-3 text-left t-15 cursor-pointer"
+                        aria-expanded={devGroupExpanded}
+                        onClick={() => setDevGroupExpanded((v) => !v)}
+                        className="tap-target w-full px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer"
                         style={{ background: 'transparent', color: 'var(--text)', border: 'none' }}
                       >
-                        Edit
+                        <div className="flex items-center gap-2 min-w-0">
+                          {devGroupExpanded ? (
+                            <ChevronDown size={18} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
+                          ) : (
+                            <ChevronRight size={18} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
+                          )}
+                          <span
+                            className="t-15 font-medium truncate"
+                            style={{
+                              color: devGroupDoneCount === devTasks.length ? 'var(--text-secondary)' : 'var(--text)',
+                              textDecoration: devGroupDoneCount === devTasks.length ? 'line-through' : 'none'
+                            }}
+                          >
+                            {devGroupLabel}
+                          </span>
+                        </div>
+                        <span className="t-13 shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                          {devGroupDoneCount} / {devTasks.length}
+                        </span>
                       </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          void moveTaskToDate(today, addDays(today, 1), task);
-                          setMenuTaskId(null);
-                        }}
-                        className="tap-target px-3 text-left t-15 cursor-pointer"
-                        style={{ background: 'transparent', color: 'var(--text)', border: 'none' }}
-                      >
-                        Move to tomorrow
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setSkippingTask(task);
-                          setSkipReason('');
-                          setMenuTaskId(null);
-                        }}
-                        className="tap-target px-3 text-left t-15 cursor-pointer"
-                        style={{ background: 'transparent', color: 'var(--text)', border: 'none' }}
-                      >
-                        Skip with reason
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          void removeTask(today, task.id);
-                          setMenuTaskId(null);
-                        }}
-                        className="tap-target px-3 text-left t-15 cursor-pointer"
-                        style={{ background: 'transparent', color: 'var(--danger)', border: 'none' }}
-                      >
-                        Remove
-                      </button>
+                      {devGroupExpanded && (
+                        <div className="divide-y border-t" style={{ borderColor: 'var(--border)' }}>
+                          {devTasks.map((dt) => renderTaskRow(dt, true))}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              );
-            })}
+                  );
+                }
+                return renderTaskRow(task);
+              });
+            })()}
           </div>
         )}
 

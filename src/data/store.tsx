@@ -6,7 +6,7 @@ import {
   signOut as firebaseSignOut,
   type User
 } from 'firebase/auth';
-import { endBefore, get, limitToLast, orderByChild, query, ref, serverTimestamp, update } from 'firebase/database';
+import { endBefore, get, goOnline, limitToLast, orderByChild, query, ref, serverTimestamp, update } from 'firebase/database';
 import { getFirebaseServices, USE_EMULATOR } from './firebase';
 import {
   createDefaultProfile,
@@ -259,6 +259,36 @@ function applyPathValue(root: UserData, path: string, value: unknown): UserData 
   return clone as unknown as UserData;
 }
 
+function flattenMapUpdates(
+  prefix: string,
+  prevMap: Record<string, unknown> | null | undefined,
+  nextMap: Record<string, unknown> | null | undefined,
+  out: Record<string, unknown>
+): void {
+  const prevKeys = Object.keys(prevMap ?? {});
+  const nextKeys = Object.keys(nextMap ?? {});
+  const nextSet = new Set(nextKeys);
+  for (const k of prevKeys) {
+    if (!nextSet.has(k)) {
+      out[`${prefix}/${k}`] = null;
+    }
+  }
+  for (const k of nextKeys) {
+    out[`${prefix}/${k}`] = nextMap![k];
+  }
+}
+
+function flattenTasksUpdates(
+  prevTasks: Record<string, Record<string, TaskRecord>> | null | undefined,
+  nextTasks: Record<string, Record<string, TaskRecord>> | null | undefined,
+  out: Record<string, unknown>
+): void {
+  const dates = new Set([...Object.keys(prevTasks ?? {}), ...Object.keys(nextTasks ?? {})]);
+  for (const d of dates) {
+    flattenMapUpdates(`tasks/${d}`, prevTasks?.[d], nextTasks?.[d], out);
+  }
+}
+
 const StoreContext = createContext<StoreContextValue | null>(null);
 
 export interface StoreProviderProps {
@@ -359,13 +389,14 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
 
   // Flush offline queued mutations once when back online (guarded by flushingRef mutex)
   const flushOfflineQueue = useCallback(
-    async (activeUser: User) => {
-      if (!services || !navigator.onLine || flushingRef.current) return;
+    async (activeUser: User, force = false) => {
+      if (!services || (!force && !navigator.onLine) || flushingRef.current) return;
       const queue = readOfflineQueue(activeUser.uid);
       if (queue.length === 0) return;
 
       flushingRef.current = true;
       setSaveStatus('waiting');
+      goOnline(services.db);
       const remaining: QueuedMutation[] = [];
       try {
         for (const item of queue) {
@@ -382,7 +413,18 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
               }
             };
             await update(ref(services.db, `v2/users/${activeUser.uid}`), atomic);
-          } catch {
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            // If a duplicate online/reconnect flush already wrote this eventId, treat as synced once.
+            if (msg.includes('PERMISSION_DENIED') || msg.includes('permission_denied')) {
+              const alreadySnap = await get(
+                ref(services.db, `v2/users/${activeUser.uid}/events/${item.eventId}`)
+              ).catch(() => null);
+              if (alreadySnap?.exists()) {
+                continue;
+              }
+            }
+            setSaveError(msg);
             remaining.push(item);
           }
         }
@@ -398,7 +440,8 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
   useEffect(() => {
     if (!services || !user) return;
     const onOnline = () => {
-      void flushOfflineQueue(user);
+      goOnline(services.db);
+      void flushOfflineQueue(user, true);
     };
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
@@ -1225,21 +1268,23 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
         ...normalized,
         meta: prev.meta
       };
+      const updates: Record<string, unknown> = {
+        profile: next.profile,
+        timer: next.timer
+      };
+      flattenMapUpdates('edits', prev.edits, next.edits, updates);
+      flattenMapUpdates('custom', prev.custom, next.custom, updates);
+      flattenTasksUpdates(prev.tasks, next.tasks, updates);
+      flattenMapUpdates('progress', prev.progress, next.progress, updates);
+      flattenMapUpdates('days', prev.days, next.days, updates);
+      flattenMapUpdates('applications', prev.applications, next.applications, updates);
+
       await commitAtomic(
         'profile',
         { restored: false },
         { restored: true, exportedAt: typeof wrapper.exportedAt === 'string' ? wrapper.exportedAt : null },
         'settings.restoreBackup',
-        {
-          profile: next.profile,
-          edits: next.edits,
-          custom: next.custom,
-          tasks: next.tasks,
-          progress: next.progress,
-          days: next.days,
-          applications: next.applications,
-          timer: next.timer
-        },
+        updates,
         next
       );
     },
@@ -1255,13 +1300,26 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
       }
       const prev = dataRef.current;
       const next = applyPathValue(prev, event.path, event.oldValue ?? null);
+      const parts = event.path.split('/').filter(Boolean);
+      const updates: Record<string, unknown> = {};
+      if (parts.length === 2 && parts[0] === 'tasks') {
+        const d = parts[1]!;
+        flattenMapUpdates(`tasks/${d}`, prev.tasks[d], next.tasks[d], updates);
+      } else if (parts.length === 1 && ['edits', 'custom', 'progress', 'days', 'applications'].includes(parts[0]!)) {
+        const sec = parts[0]! as 'edits' | 'custom' | 'progress' | 'days' | 'applications';
+        flattenMapUpdates(sec, prev[sec], next[sec], updates);
+      } else if (parts.length === 1 && parts[0] === 'tasks') {
+        flattenTasksUpdates(prev.tasks, next.tasks, updates);
+      } else {
+        updates[event.path] = event.oldValue ?? null;
+      }
       // Restoring adds a NEW event so forward history is never lost.
       await commitAtomic(
         event.path,
         event.newValue ?? null,
         event.oldValue ?? null,
         `history.restore:${event.id}`,
-        { [event.path]: event.oldValue ?? null },
+        updates,
         next
       );
     },
@@ -1309,7 +1367,11 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
           return;
         }
         if (!services || !user) throw new Error('Not signed in.');
-        await update(ref(services.db, `v2/users/${user.uid}`), { events: stripUndefined(parsed) });
+        const evSnap = await get(ref(services.db, `v2/users/${user.uid}/events`));
+        const prevEvents = (evSnap.val() as Record<string, unknown>) ?? {};
+        const evUpdates: Record<string, unknown> = {};
+        flattenMapUpdates('events', prevEvents, (parsed as Record<string, unknown>) ?? {}, evUpdates);
+        await update(ref(services.db, `v2/users/${user.uid}`), evUpdates);
         return;
       }
 
@@ -1319,12 +1381,25 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
       const prev = dataRef.current;
       const oldVal = prev[section];
       const next = { ...prev, [section]: parsed } as UserData;
+      const updates: Record<string, unknown> = {};
+      if (section === 'tasks') {
+        flattenTasksUpdates(prev.tasks, parsed as Record<string, Record<string, TaskRecord>>, updates);
+      } else if (['edits', 'custom', 'progress', 'days', 'applications'].includes(section)) {
+        flattenMapUpdates(
+          section,
+          prev[section as 'edits' | 'custom' | 'progress' | 'days' | 'applications'],
+          parsed as Record<string, unknown>,
+          updates
+        );
+      } else {
+        updates[section] = parsed;
+      }
       await commitAtomic(
         section,
         oldVal,
         parsed,
         'settings.jsonEditor',
-        { [section]: parsed },
+        updates,
         next
       );
     },

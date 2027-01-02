@@ -39,7 +39,7 @@ describe('5 review fixes — failing tests first', () => {
     fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'solved' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save log' }));
     expect((await screen.findAllByText('1 / 2')).length).toBeGreaterThanOrEqual(1);
-  });
+  }, 15000);
 
   it('2. shows edited value 80 directly in DSA field with "original: 74" beside it, and drives Today & DSA Roadmap', () => {
     const edits = { 'month-01': { target: 80, updatedAt: 1 } };

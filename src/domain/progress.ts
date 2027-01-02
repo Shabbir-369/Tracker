@@ -1,5 +1,6 @@
 import { PLAN } from '../plan';
 import {
+  MONTH_ENDS,
   ROADMAP_END,
   ROADMAP_START,
   addDays,
@@ -8,6 +9,8 @@ import {
   diffDays,
   formatDayMonth,
   getDailyPlan,
+  getTargetCurve,
+  getWeekAreaTargets,
   getWeekInfo,
   isSolvedStatus,
   isSunday,
@@ -24,22 +27,12 @@ import type {
   TaskRecord
 } from './types';
 
-const MONTH_ENDS = [
-  '2027-01-31',
-  '2027-02-28',
-  '2027-03-31',
-  '2027-04-30',
-  '2027-05-31',
-  '2027-06-30',
-  '2027-07-31',
-  '2027-08-31'
-];
-
 export interface AreaGapRow {
   area: TaskArea;
   label: string;
   targetByToday: number;
   done: number;
+  doneToday?: number;
   gap: number; // done - targetByToday (negative = behind, positive = ahead)
 }
 
@@ -121,11 +114,6 @@ export interface ProgressReport {
   sundayReview: SundayReviewData;
 }
 
-function parseLeadingInt(text: string): number {
-  const m = /(\d+)/.exec(text);
-  return m ? Number(m[1]) : 0;
-}
-
 function countActiveStudyDays(days: Record<string, DaySummary>): number {
   return Object.values(days).filter((d) => d.completedCount > 0 || d.minutes > 0).length;
 }
@@ -157,7 +145,7 @@ export function computeForecast(
 ): ForecastResult {
   const activeDays = countActiveStudyDays(days);
   const augRow = PLAN.tables.monthlyTargets.rows[7];
-  const target = (augRow && typeof edits[augRow.id]?.target === 'number' ? edits[augRow.id]!.target! : 450);
+  const target = augRow && typeof edits[augRow.id]?.target === 'number' ? edits[augRow.id]!.target! : 450;
   const clampedToday = today < ROADMAP_START ? ROADMAP_START : today > ROADMAP_END ? ROADMAP_END : today;
   const solved = countSolvedThroughDate(progress, clampedToday);
   const remaining = Math.max(0, target - solved);
@@ -200,7 +188,7 @@ export function computeForecast(
       remaining,
       projectedDate: null,
       withinPlan: false,
-      message: `No new problems solved yet; solve at least one to project a finish date within the plan.`
+      message: 'No new problems solved yet; solve at least one to project a finish date within the plan.'
     };
   }
 
@@ -232,8 +220,8 @@ export function computeForecast(
 }
 
 /**
- * Daily cumulative DSA series (original target, edited target, actual solved).
- * Actual stops at `today` so future days never display flat fabricated progress.
+ * Daily cumulative DSA series driven directly by getTargetCurve() —
+ * identical source of truth to Today, By area, Milestones, and Headline.
  */
 export function buildDsaChartSeries(
   today: string,
@@ -241,52 +229,8 @@ export function buildDsaChartSeries(
   edits: Record<string, PlanItemEdit>,
   progress: Record<string, ProgressRecord>
 ): DsaChartPoint[] {
-  const allDates = listDatesInRange(ROADMAP_START, ROADMAP_END);
-  const monthRows = PLAN.tables.monthlyTargets.rows;
+  const curve = getTargetCurve(profile, edits);
 
-  // Build original cumulative counts across Jan..Aug from the canonical unedited daily plan
-  const origCumByDate = new Map<string, number>();
-  let origRunning = 0;
-  for (const d of allDates) {
-    if (d < '2027-08-01') {
-      origRunning += getDailyPlan(d, profile, {}).newProblems.length;
-    }
-    origCumByDate.set(d, origRunning);
-  }
-
-  // Build edited cumulative target smoothly reflecting any monthlyTargets edits (e.g. month-01: 74 -> 80)
-  const editedCumByDate = new Map<string, number>();
-  let prevEndTarget = 0;
-  for (let m = 0; m < 8; m++) {
-    const startDate = `2027-${String(m + 1).padStart(2, '0')}-01`;
-    const endDate = MONTH_ENDS[m]!;
-    const row = monthRows[m]!;
-    const origEnd = parseLeadingInt(row.cells[1]?.text ?? '450');
-    const effEnd = typeof edits[row.id]?.target === 'number' ? edits[row.id]!.target! : origEnd;
-    const isMonthEdited = effEnd !== origEnd;
-    const mDates = listDatesInRange(startDate, endDate);
-    const totalDays = mDates.length;
-
-    if (!isMonthEdited && prevEndTarget === (m === 0 ? 0 : parseLeadingInt(monthRows[m - 1]!.cells[1]?.text ?? '0'))) {
-      for (const d of mDates) {
-        editedCumByDate.set(d, origCumByDate.get(d) ?? prevEndTarget);
-      }
-      prevEndTarget = origEnd;
-    } else if (m === 7) {
-      for (const d of mDates) {
-        editedCumByDate.set(d, effEnd);
-      }
-      prevEndTarget = effEnd;
-    } else {
-      mDates.forEach((d, idx) => {
-        const frac = (idx + 1) / totalDays;
-        editedCumByDate.set(d, Math.round(prevEndTarget + (effEnd - prevEndTarget) * frac));
-      });
-      prevEndTarget = effEnd;
-    }
-  }
-
-  // Precompute solved dates histogram in O(N)
   const solvedOnDate = new Map<string, number>();
   for (const p of PLAN.dsa.newProblems) {
     const rec = progress[p.id];
@@ -298,12 +242,12 @@ export function buildDsaChartSeries(
   }
 
   let actualRunning = 0;
-  return allDates.map((d) => {
-    const actual = d <= today ? (actualRunning += solvedOnDate.get(d) ?? 0) : null;
+  return curve.points.map((pt) => {
+    const actual = pt.date <= today ? (actualRunning += solvedOnDate.get(pt.date) ?? 0) : null;
     return {
-      date: d,
-      originalTarget: origCumByDate.get(d) ?? 0,
-      editedTarget: editedCumByDate.get(d) ?? origCumByDate.get(d) ?? 0,
+      date: pt.date,
+      originalTarget: pt.originalCumulative,
+      editedTarget: pt.editedCumulative,
       actual
     };
   });
@@ -382,45 +326,47 @@ export function buildProgressReport(
   days: Record<string, DaySummary>,
   applications: Record<string, ApplicationRecord>
 ): ProgressReport {
+  const curve = getTargetCurve(profile, edits);
   const milestone = computeMilestoneState(today, progress, profile, edits);
-
-  const statusSentence =
-    milestone.behind > 0
-      ? `${milestone.behind} DSA ${milestone.behind === 1 ? 'problem' : 'problems'} behind (${milestone.daysBehind} ${milestone.daysBehind === 1 ? 'day' : 'days'}). ${milestone.dailyNumber} a day to catch up to ${milestone.target} by ${formatDayMonth(milestone.endDate)}.`
-      : milestone.solvedTotal >= milestone.target
-        ? `Milestone reached: ${milestone.solvedTotal} of ${milestone.target} DSA problems solved.`
-        : `On track: ${milestone.solvedTotal} of ${milestone.target} DSA problems solved. ${milestone.dailyNumber} a day keeps you on pace.`;
 
   const clampedToday = today < ROADMAP_START ? ROADMAP_START : today > ROADMAP_END ? ROADMAP_END : today;
   const yesterday = addDays(clampedToday, -1);
   const pastDates = yesterday >= ROADMAP_START ? listDatesInRange(ROADMAP_START, yesterday) : [];
-  const currentWeek = getWeekInfo(clampedToday).weekNumber;
+  const currentWeek = getWeekInfo(clampedToday);
 
+  // Per-day targets matching getDailyPlan (Re-solves, Development, Recording)
   let resolveTarget = 0;
   let devTarget = 0;
   let recTarget = 0;
-  let coreTarget = 0;
-  let aptTarget = 0;
-
   for (const d of pastDates) {
     resolveTarget += d >= '2027-08-01' ? 2 : isSunday(d) ? 5 : 1;
     const dp = getDailyPlan(d, profile, edits);
     devTarget += dp.devVideos.length;
     if (dp.recording) recTarget += 1;
-    for (const s of dp.shortItems) {
-      if (s.area === 'coreCs') coreTarget += 1;
-      if (s.area === 'aptitude') aptTarget += 1;
-    }
   }
 
+  // Weekly-unit targets sharing getWeekAreaTargets() with Today's "This week":
+  // Core CS (items), Aptitude (questions), SQL (questions), Applications (numeric, ignoring Resume).
+  let coreTarget = 0;
+  let aptTarget = 0;
   let sqlTarget = 0;
   let appsTarget = 0;
-  for (let w = 1; w < currentWeek && w <= 17; w++) {
-    const sqlRow = PLAN.tables.sqlAndAptitude.rows[w - 1];
-    if (sqlRow) sqlTarget = Math.max(sqlTarget, Number(sqlRow.cells[1]?.text ?? 0));
-    const wkRow = PLAN.tables.weekByWeek.rows[w - 1];
-    const applyTxt = (wkRow?.cells[6]?.text ?? '').trim();
-    if (/^\d+$/.test(applyTxt)) appsTarget += Number(applyTxt);
+  for (let w = 1; w <= currentWeek.weekNumber && w <= 17; w++) {
+    const wt = getWeekAreaTargets(w, profile, edits);
+    const weekAppsNumeric = wt.isResumeWeek ? 0 : wt.applications;
+    if (w < currentWeek.weekNumber) {
+      coreTarget += wt.coreCs;
+      aptTarget += wt.aptitude;
+      sqlTarget += wt.sql;
+      appsTarget += weekAppsNumeric;
+    } else if (yesterday >= wt.start) {
+      const wkDays = listDatesInRange(wt.start, wt.end).length;
+      const pastDaysInWeek = Math.min(wkDays, listDatesInRange(wt.start, yesterday).length);
+      coreTarget += Math.floor((pastDaysInWeek * wt.coreCs) / Math.max(1, wkDays));
+      aptTarget += Math.floor((pastDaysInWeek * wt.aptitude) / Math.max(1, wkDays));
+      sqlTarget += Math.floor((pastDaysInWeek * wt.sql) / Math.max(1, wkDays));
+      appsTarget += Math.floor((pastDaysInWeek * weekAppsNumeric) / Math.max(1, wkDays));
+    }
   }
 
   // Count completed work per area without double counting
@@ -464,13 +410,16 @@ export function buildProgressReport(
 
   const sentAppsCount = Object.values(applications).filter((a) => a.stage !== 'To apply').length;
 
+  const dsaDoneToday = Math.max(0, milestone.solvedTotal - milestone.solvedBeforeToday);
+
   const areaGaps: AreaGapRow[] = [
     {
       area: 'dsa',
       label: 'DSA new',
       targetByToday: milestone.dueByYesterday,
-      done: milestone.solvedTotal,
-      gap: milestone.solvedTotal - milestone.dueByYesterday
+      done: milestone.solvedBeforeToday,
+      ...(dsaDoneToday > 0 ? { doneToday: dsaDoneToday } : {}),
+      gap: milestone.solvedBeforeToday - milestone.dueByYesterday
     },
     {
       area: 'resolve',
@@ -523,8 +472,28 @@ export function buildProgressReport(
     }
   ];
 
+  // Headline covering ALL areas: DSA status + furthest-behind other area by % behind
+  const otherBehind = areaGaps
+    .filter((r) => r.area !== 'dsa' && r.targetByToday > 0 && r.gap < 0)
+    .map((r) => ({ row: r, pctBehind: Math.abs(r.gap) / r.targetByToday }));
+  otherBehind.sort((a, b) => b.pctBehind - a.pctBehind);
+  const furthestOther = otherBehind[0]?.row ?? null;
+
+  const dsaPart =
+    milestone.behind > 0
+      ? `DSA ${milestone.behind} behind (${milestone.dailyNumber} a day to catch up).`
+      : milestone.solvedTotal >= milestone.target
+        ? 'DSA milestone reached.'
+        : 'DSA on track.';
+
+  const statusSentence =
+    milestone.behind <= 0 && !furthestOther
+      ? 'All areas on track.'
+      : furthestOther
+        ? `${dsaPart} ${furthestOther.label} furthest behind.`
+        : dsaPart;
+
   const chartSeries = buildDsaChartSeries(clampedToday, profile, edits, progress);
-  const hasEditedTarget = chartSeries.some((p) => p.editedTarget !== p.originalTarget);
   const heatmap = buildHeatmapCells(days);
   const weeklyHours = buildWeeklyHours(clampedToday, days);
 
@@ -539,24 +508,20 @@ export function buildProgressReport(
     .filter(([, d]) => typeof d.fillerWpm === 'number')
     .map(([date, d]) => ({ date, value: d.fillerWpm! }));
 
-  const milestones: MilestoneRow[] = PLAN.tables.monthlyTargets.rows.map((row, idx) => {
-    const orig = parseLeadingInt(row.cells[1]?.text ?? '450');
-    const eff = typeof edits[row.id]?.target === 'number' ? edits[row.id]!.target! : orig;
-    return {
-      id: row.id,
-      monthLabel: row.cells[0]?.text ?? '',
-      endDate: MONTH_ENDS[idx] ?? ROADMAP_END,
-      originalTarget: orig,
-      effectiveTarget: eff,
-      isEdited: eff !== orig,
-      milestoneText: row.cells[6]?.text ?? '',
-      sqlTarget: row.cells[2]?.text ?? '0',
-      aptTarget: row.cells[3]?.text ?? '0',
-      mocksTarget: row.cells[4]?.text ?? '0',
-      appsTarget: row.cells[5]?.text ?? '0',
-      reached: milestone.solvedTotal >= eff
-    };
-  });
+  const milestones: MilestoneRow[] = curve.months.map((m, idx) => ({
+    id: m.id,
+    monthLabel: m.monthLabel,
+    endDate: MONTH_ENDS[idx] ?? ROADMAP_END,
+    originalTarget: m.originalTarget,
+    effectiveTarget: m.effectiveTarget,
+    isEdited: m.isEdited,
+    milestoneText: m.milestoneText,
+    sqlTarget: m.sqlTarget,
+    aptTarget: m.aptTarget,
+    mocksTarget: m.mocksTarget,
+    appsTarget: m.appsTarget,
+    reached: milestone.solvedTotal >= m.effectiveTarget
+  }));
 
   const forecast = computeForecast(clampedToday, days, progress, edits);
   const sundayReview = buildSundayReview(clampedToday, profile, edits, progress, tasks, days);
@@ -565,7 +530,7 @@ export function buildProgressReport(
     statusSentence,
     areaGaps,
     chartSeries,
-    hasEditedTarget,
+    hasEditedTarget: curve.hasEditedTarget,
     heatmap,
     weeklyHours,
     aptitudeAccuracy,

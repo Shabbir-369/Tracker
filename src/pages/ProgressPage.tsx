@@ -4,7 +4,6 @@ import { formatDayMonth } from '../domain/calculations';
 import { buildProgressReport, type DsaChartPoint } from '../domain/progress';
 
 const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug'];
-const MONTH_START_IDX = [0, 31, 59, 90, 120, 151, 181, 212];
 
 function toPolyline(points: DsaChartPoint[], getter: (p: DsaChartPoint) => number | null, maxY: number, w: number, h: number, padL: number, padR: number, padT: number, padB: number): string {
   const plotW = w - padL - padR;
@@ -96,48 +95,38 @@ export const ProgressPage: React.FC = () => {
     setReviewSaved(true);
   };
 
-  // DSA chart geometry
-  const W = 640;
-  const H = 250;
-  const padL = 40;
-  const padR = 12;
-  const padT = 16;
-  const padB = 28;
-  const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
+  // DSA chart geometry (HTML 12px axis labels around pure SVG plot so text never shrinks on 390px)
   const rawMax = Math.max(
     450,
     ...report.chartSeries.map((p) => Math.max(p.originalTarget, p.editedTarget, p.actual ?? 0))
   );
   const maxY = Math.ceil(rawMax / 50) * 50;
-  const yTicks = [0, Math.round(maxY / 3 / 50) * 50, Math.round((maxY * 2) / 3 / 50) * 50, maxY];
+  const yTicks = [maxY, Math.round((maxY * 2) / 3 / 50) * 50, Math.round(maxY / 3 / 50) * 50, 0];
 
   const todayIdx = report.chartSeries.findIndex((p) => p.date === today);
-  const todayX = todayIdx >= 0 ? padL + (todayIdx / Math.max(1, report.chartSeries.length - 1)) * plotW : null;
+  const todayPctX = todayIdx >= 0 ? (todayIdx / Math.max(1, report.chartSeries.length - 1)) * 100 : null;
   const todayActual = todayIdx >= 0 ? report.chartSeries[todayIdx]?.actual ?? 0 : 0;
-  const todayY = padT + plotH - (todayActual / maxY) * plotH;
+  const todayPctY = (todayActual / maxY) * 100;
 
-  const origPoly = toPolyline(report.chartSeries, (p) => p.originalTarget, maxY, W, H, padL, padR, padT, padB);
-  const editPoly = toPolyline(report.chartSeries, (p) => p.editedTarget, maxY, W, H, padL, padR, padT, padB);
-  const actPoly = toPolyline(report.chartSeries, (p) => p.actual, maxY, W, H, padL, padR, padT, padB);
+  const plotW = 600;
+  const plotH = 200;
+  const plotPad = 6;
+  const svgH = plotH + plotPad * 2;
+  const origPoly = toPolyline(report.chartSeries, (p) => p.originalTarget, maxY, plotW, svgH, 0, 0, plotPad, plotPad);
+  const editPoly = toPolyline(report.chartSeries, (p) => p.editedTarget, maxY, plotW, svgH, 0, 0, plotPad, plotPad);
+  const actPoly = toPolyline(report.chartSeries, (p) => p.actual, maxY, plotW, svgH, 0, 0, plotPad, plotPad);
 
   // Weekly hours chart geometry
   const maxHours = Math.max(4, Math.ceil(Math.max(...report.weeklyHours.map((w) => w.hours), 0) / 4) * 4);
-  const bwPadL = 34;
-  const bwPadR = 10;
-  const bwPadT = 12;
-  const bwPadB = 26;
-  const bwW = 640;
-  const bwH = 170;
-  const bwPlotW = bwW - bwPadL - bwPadR;
-  const bwPlotH = bwH - bwPadT - bwPadB;
+  const bwPlotW = 600;
+  const bwPlotH = 120;
   const barSlot = bwPlotW / Math.max(1, report.weeklyHours.length);
 
   // Heatmap geometry (fits 36 cols cleanly inside 390px viewport with zero horizontal scroll)
   const hmCols = Math.max(...report.heatmap.map((c) => c.col), 0) + 1;
   const cellStep = 12;
-  const hmW = hmCols * cellStep + 4;
-  const hmH = 7 * cellStep + 20;
+  const hmW = hmCols * cellStep;
+  const hmH = 7 * cellStep;
 
   return (
     <div className="flex flex-col gap-5">
@@ -172,7 +161,7 @@ export const ProgressPage: React.FC = () => {
                 <div className="min-w-0">
                   <p className="t-15 font-medium" style={{ color: 'var(--text)' }}>{r.label}</p>
                   <p className="t-13" style={{ color: 'var(--text-secondary)' }}>
-                    {r.done} done · {r.targetByToday} target
+                    {r.done} done{r.doneToday ? ` (+${r.doneToday} today)` : ''} · {r.targetByToday} target
                   </p>
                 </div>
                 <span className="t-13 font-semibold shrink-0" style={{ color: gapColor }}>
@@ -202,7 +191,9 @@ export const ProgressPage: React.FC = () => {
                   <tr key={r.area} style={{ borderColor: 'var(--border)' }}>
                     <td className="px-4 py-2.5 font-medium" style={{ color: 'var(--text)' }}>{r.label}</td>
                     <td className="px-4 py-2.5 text-right" style={{ color: 'var(--text-secondary)' }}>{r.targetByToday}</td>
-                    <td className="px-4 py-2.5 text-right" style={{ color: 'var(--text)' }}>{r.done}</td>
+                    <td className="px-4 py-2.5 text-right" style={{ color: 'var(--text)' }}>
+                      {r.done}{r.doneToday ? ` (+${r.doneToday} today)` : ''}
+                    </td>
                     <td className="px-4 py-2.5 text-right t-13 font-semibold" style={{ color: gapColor }}>{gapText}</td>
                   </tr>
                 );
@@ -235,51 +226,59 @@ export const ProgressPage: React.FC = () => {
             )}
           </div>
         </div>
-        <svg
-          viewBox={`0 0 ${W} ${H}`}
-          className="w-full h-auto block"
-          role="img"
-          aria-label="DSA line chart showing original target, edited target, and actual solved problems"
-        >
-          {yTicks.map((t) => {
-            const y = padT + plotH - (t / maxY) * plotH;
-            return (
-              <g key={t}>
-                <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="var(--border)" strokeWidth="1" />
-                <text x={padL - 8} y={y + 4} textAnchor="end" fontSize="11" fill="var(--text-secondary)">
-                  {t}
-                </text>
-              </g>
-            );
-          })}
-          {MONTH_LABELS.map((m, i) => {
-            const x = padL + (MONTH_START_IDX[i]! / Math.max(1, report.chartSeries.length - 1)) * plotW;
-            return (
-              <text key={m} x={x} y={H - 8} fontSize="11" fill="var(--text-secondary)">
-                {m}
-              </text>
-            );
-          })}
-          {todayX !== null && (
-            <line
-              x1={todayX}
-              y1={padT}
-              x2={todayX}
-              y2={padT + plotH}
-              stroke="var(--border)"
-              strokeWidth="1"
-              strokeDasharray="3 3"
-            />
-          )}
-          <polyline fill="none" stroke="var(--text-secondary)" strokeWidth="1.75" points={origPoly} />
-          {report.hasEditedTarget && (
-            <polyline fill="none" stroke="var(--warn)" strokeWidth="2" strokeDasharray="6 4" points={editPoly} />
-          )}
-          <polyline fill="none" stroke="var(--accent)" strokeWidth="2.5" points={actPoly} />
-          {todayX !== null && (
-            <circle cx={todayX} cy={todayY} r="4" fill="var(--accent)" />
-          )}
-        </svg>
+        <div className="flex flex-col gap-1.5" role="img" aria-label="DSA line chart showing original target, edited target, and actual solved problems">
+          <div className="flex gap-2">
+            <div className="flex flex-col justify-between items-end text-[12px] leading-none shrink-0 w-9 py-0.5" style={{ color: 'var(--text-secondary)' }}>
+              {yTicks.map((t) => (
+                <span key={t}>{t}</span>
+              ))}
+            </div>
+            <div className="relative flex-1 h-[180px] min-w-0">
+              <svg viewBox={`0 0 ${plotW} ${svgH}`} preserveAspectRatio="none" className="w-full h-full block">
+                {yTicks.map((t) => {
+                  const y = plotPad + plotH - (t / maxY) * plotH;
+                  return (
+                    <line key={t} x1={0} y1={y} x2={plotW} y2={y} stroke="var(--border)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+                  );
+                })}
+                {todayPctX !== null && (
+                  <line
+                    x1={(todayPctX / 100) * plotW}
+                    y1={plotPad}
+                    x2={(todayPctX / 100) * plotW}
+                    y2={plotPad + plotH}
+                    stroke="var(--border)"
+                    strokeWidth="1"
+                    strokeDasharray="3 3"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                )}
+                <polyline fill="none" stroke="var(--text-secondary)" strokeWidth="1.75" points={origPoly} vectorEffect="non-scaling-stroke" />
+                {report.hasEditedTarget && (
+                  <polyline fill="none" stroke="var(--warn)" strokeWidth="2" strokeDasharray="6 4" points={editPoly} vectorEffect="non-scaling-stroke" />
+                )}
+                <polyline fill="none" stroke="var(--accent)" strokeWidth="2.5" points={actPoly} vectorEffect="non-scaling-stroke" />
+              </svg>
+              {todayPctX !== null && (
+                <span
+                  aria-hidden="true"
+                  className="absolute w-2.5 h-2.5 rounded-full pointer-events-none"
+                  style={{
+                    left: `${todayPctX}%`,
+                    bottom: `${((plotPad + (todayPctY / 100) * plotH) / svgH) * 100}%`,
+                    transform: 'translate(-50%, 50%)',
+                    background: 'var(--accent)'
+                  }}
+                />
+              )}
+            </div>
+          </div>
+          <div className="flex justify-between pl-11 text-[12px] leading-none" style={{ color: 'var(--text-secondary)' }}>
+            {MONTH_LABELS.map((m) => (
+              <span key={m}>{m}</span>
+            ))}
+          </div>
+        </div>
       </section>
 
       {/* 4. Activity heatmap + Hours per week */}
@@ -288,7 +287,7 @@ export const ProgressPage: React.FC = () => {
           <h2 className="t-15 font-semibold" style={{ color: 'var(--text)' }}>
             Activity heatmap
           </h2>
-          <div className="flex items-center gap-1 t-13" style={{ color: 'var(--text-secondary)' }}>
+          <div className="flex items-center gap-1 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
             <span>Less</span>
             {[0, 0.25, 0.5, 0.75, 1].map((op, i) => (
               <span
@@ -303,69 +302,71 @@ export const ProgressPage: React.FC = () => {
             <span>More</span>
           </div>
         </div>
-        <svg viewBox={`0 0 ${hmW} ${hmH}`} className="w-full h-auto block" role="img" aria-label="Daily study minutes heatmap from Jan to Aug 2027">
-          {MONTH_LABELS.map((m, i) => {
-            const firstCell = report.heatmap[MONTH_START_IDX[i]!];
-            if (!firstCell) return null;
-            return (
-              <text key={m} x={firstCell.col * cellStep + 2} y={11} fontSize="10" fill="var(--text-secondary)">
-                {m}
-              </text>
-            );
-          })}
-          {report.heatmap.map((cell) => {
-            const op = cell.level === 0 ? 1 : cell.level * 0.25;
-            return (
-              <rect
-                key={cell.date}
-                x={cell.col * cellStep + 2}
-                y={18 + cell.row * cellStep}
-                width={9.5}
-                height={9.5}
-                rx={2}
-                fill={cell.level === 0 ? 'var(--surface-muted)' : 'var(--accent)'}
-                fillOpacity={op}
-              >
-                <title>{`${formatDayMonth(cell.date)}: ${cell.minutes} min`}</title>
-              </rect>
-            );
-          })}
-        </svg>
+        <div className="flex flex-col gap-1" role="img" aria-label="Daily study minutes heatmap from Jan to Aug 2027">
+          <div className="flex justify-between text-[12px] leading-none" style={{ color: 'var(--text-secondary)' }}>
+            {MONTH_LABELS.map((m) => (
+              <span key={m}>{m}</span>
+            ))}
+          </div>
+          <svg viewBox={`0 0 ${hmW} ${hmH}`} className="w-full h-auto block">
+            {report.heatmap.map((cell) => {
+              const op = cell.level === 0 ? 1 : cell.level * 0.25;
+              return (
+                <rect
+                  key={cell.date}
+                  x={cell.col * cellStep}
+                  y={cell.row * cellStep}
+                  width={9.5}
+                  height={9.5}
+                  rx={2}
+                  fill={cell.level === 0 ? 'var(--surface-muted)' : 'var(--accent)'}
+                  fillOpacity={op}
+                >
+                  <title>{`${formatDayMonth(cell.date)}: ${cell.minutes} min`}</title>
+                </rect>
+              );
+            })}
+          </svg>
+        </div>
       </section>
 
       <section className="surface-card p-4 flex flex-col gap-3" aria-label="Hours per week">
         <h2 className="t-15 font-semibold" style={{ color: 'var(--text)' }}>
           Hours per week
         </h2>
-        <svg viewBox={`0 0 ${bwW} ${bwH}`} className="w-full h-auto block" role="img" aria-label="Study hours per week bar chart">
-          {[0, maxHours / 2, maxHours].map((h) => {
-            const y = bwPadT + bwPlotH - (h / maxHours) * bwPlotH;
-            return (
-              <g key={h}>
-                <line x1={bwPadL} y1={y} x2={bwW - bwPadR} y2={y} stroke="var(--border)" strokeWidth="1" />
-                <text x={bwPadL - 6} y={y + 4} textAnchor="end" fontSize="11" fill="var(--text-secondary)">
-                  {`${h}h`}
-                </text>
-              </g>
-            );
-          })}
-          {report.weeklyHours.map((wk, idx) => {
-            const barW = Math.max(8, Math.min(36, barSlot * 0.62));
-            const cx = bwPadL + idx * barSlot + barSlot / 2;
-            const barH = (wk.hours / maxHours) * bwPlotH;
-            const y = bwPadT + bwPlotH - barH;
-            return (
-              <g key={wk.weekNumber}>
-                <rect x={cx - barW / 2} y={y} width={barW} height={Math.max(0, barH)} rx={3} fill="var(--accent)">
-                  <title>{`${wk.label}: ${wk.hours}h`}</title>
-                </rect>
-                <text x={cx} y={bwH - 8} textAnchor="middle" fontSize="11" fill="var(--text-secondary)">
-                  {wk.label}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
+        <div className="flex flex-col gap-1.5" role="img" aria-label="Study hours per week bar chart">
+          <div className="flex gap-2">
+            <div className="flex flex-col justify-between items-end text-[12px] leading-none shrink-0 w-9 py-0.5" style={{ color: 'var(--text-secondary)' }}>
+              <span>{`${maxHours}h`}</span>
+              <span>{`${maxHours / 2}h`}</span>
+              <span>0h</span>
+            </div>
+            <svg viewBox={`0 0 ${bwPlotW} ${bwPlotH}`} preserveAspectRatio="none" className="flex-1 h-[120px] min-w-0 block">
+              {[0, maxHours / 2, maxHours].map((h) => {
+                const y = bwPlotH - (h / maxHours) * bwPlotH;
+                return (
+                  <line key={h} x1={0} y1={y} x2={bwPlotW} y2={y} stroke="var(--border)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+                );
+              })}
+              {report.weeklyHours.map((wk, idx) => {
+                const barW = Math.max(10, Math.min(44, barSlot * 0.62));
+                const cx = idx * barSlot + barSlot / 2;
+                const barH = (wk.hours / maxHours) * bwPlotH;
+                const y = bwPlotH - barH;
+                return (
+                  <rect key={wk.weekNumber} x={cx - barW / 2} y={y} width={barW} height={Math.max(0, barH)} rx={3} fill="var(--accent)">
+                    <title>{`${wk.label}: ${wk.hours}h`}</title>
+                  </rect>
+                );
+              })}
+            </svg>
+          </div>
+          <div className="grid pl-11 text-[12px] leading-none text-center" style={{ color: 'var(--text-secondary)', gridTemplateColumns: `repeat(${report.weeklyHours.length}, minmax(0, 1fr))` }}>
+            {report.weeklyHours.map((wk) => (
+              <span key={wk.weekNumber}>{wk.label}</span>
+            ))}
+          </div>
+        </div>
       </section>
 
       {/* 5. Aptitude accuracy, mock scores, filler words */}
@@ -491,15 +492,21 @@ export const ProgressPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="p-3 rounded-[10px] flex flex-col gap-1.5 t-13" style={{ background: 'var(--surface-muted)', color: 'var(--text)' }}>
-          <p>
-            <span className="font-semibold">{report.sundayReview.activeDaysThisWeek}</span> active days ·{' '}
-            <span className="font-semibold">{Math.round((report.sundayReview.minutesThisWeek / 60) * 10) / 10}h</span> logged ·{' '}
-            <span className="font-semibold">{report.sundayReview.dsaSolvedThisWeek}</span> DSA solved this week
-          </p>
-          <p style={{ color: 'var(--text-secondary)' }}>
-            {report.sundayReview.areas.map((a) => `${a.label}: ${a.done}/${a.target}`).join(' · ')}
-          </p>
+        <div className="rounded-[10px] divide-y t-13" style={{ background: 'var(--surface-muted)', borderColor: 'var(--border)' }}>
+          <div className="px-3 py-2 flex items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
+            <span style={{ color: 'var(--text-secondary)' }}>Active days</span>
+            <span className="font-semibold" style={{ color: 'var(--text)' }}>{report.sundayReview.activeDaysThisWeek}</span>
+          </div>
+          <div className="px-3 py-2 flex items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
+            <span style={{ color: 'var(--text-secondary)' }}>Time logged</span>
+            <span className="font-semibold" style={{ color: 'var(--text)' }}>{`${Math.round((report.sundayReview.minutesThisWeek / 60) * 10) / 10}h`}</span>
+          </div>
+          {report.sundayReview.areas.map((a) => (
+            <div key={a.area} className="px-3 py-2 flex items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
+              <span style={{ color: 'var(--text-secondary)' }}>{a.label}</span>
+              <span className="font-semibold" style={{ color: 'var(--text)' }}>{`${a.done} / ${a.target}`}</span>
+            </div>
+          ))}
         </div>
 
         <form onSubmit={handleSaveReview} className="flex flex-col gap-3">
