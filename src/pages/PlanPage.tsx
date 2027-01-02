@@ -3,7 +3,9 @@ import { useSearchParams } from 'react-router-dom';
 import { Check, MoreHorizontal, Pencil, Plus } from 'lucide-react';
 import { PLAN, type PlanDocumentBlock, type PlanTableCell, type PlanRun } from '../plan';
 import { useStore } from '../data/store';
-import { getDevVideosForWeek, isSolvedStatus } from '../domain/calculations';
+import { addDays, getDevVideosForWeek, getDailyPlan, isSolvedStatus, listDatesInRange } from '../domain/calculations';
+import { findUnifiedProblemById, type UnifiedProblem } from '../domain/dsa';
+import { ProblemSheet } from '../components/ProblemSheet';
 import type { TaskArea } from '../domain/types';
 
 type PlanGroup = 'overview' | 'schedule' | 'dsa' | 'career' | 'links' | 'document';
@@ -85,6 +87,7 @@ export const PlanPage: React.FC = () => {
   const [newTitle, setNewTitle] = useState('');
   const [newArea, setNewArea] = useState<TaskArea>('custom');
   const [newNote, setNewNote] = useState('');
+  const [openProblem, setOpenProblem] = useState<UnifiedProblem | null>(null);
 
   const setGroup = (next: PlanGroup) => {
     const params = new URLSearchParams(searchParams);
@@ -146,13 +149,31 @@ export const PlanPage: React.FC = () => {
 
   const getWeekDerivedLabel = (weekIdxZero: number): string => {
     const wkNum = weekIdxZero + 1;
+    const wkStart = wkNum === 1 ? '2027-01-01' : addDays('2027-01-11', (wkNum - 2) * 7);
+    const wkEnd = wkNum === 1 ? '2027-01-10' : addDays(wkStart, 6);
+    const wkDates = listDatesInRange(wkStart, wkEnd);
+    let dsaTarget = 0;
+    for (const d of wkDates) dsaTarget += getDailyPlan(d, data.profile, data.edits).newProblems.length;
+    const dsaSolved = PLAN.dsa.newProblems.filter(
+      (p) => isSolvedStatus(data.progress[p.id]?.status) && p.isoDate && p.isoDate >= wkStart && p.isoDate <= wkEnd
+    ).length;
+
     const vids = getDevVideosForWeek(wkNum);
     const vidsDone = vids.filter((v) => data.progress[v.id]?.status === 'done' || isSolvedStatus(data.progress[v.id]?.status)).length;
     const recs = PLAN.recordingTopics.filter((t) => t.weekIndex === weekIdxZero);
     const recsDone = recs.filter((t) => data.progress[t.id]?.status === 'done').length;
+
+    const coreRow = PLAN.tables.coreCs.rows.find((r) => {
+      const txt = r.cells[0]?.text ?? '';
+      return txt === String(wkNum) || (wkNum >= 16 && txt.includes('16'));
+    });
+    const coreDone = coreRow && data.progress[coreRow.id]?.status === 'done' ? 1 : 0;
+
     const parts: string[] = [];
+    if (dsaTarget > 0) parts.push(`DSA ${dsaSolved}/${dsaTarget}`);
     if (vids.length > 0) parts.push(`Dev ${vidsDone}/${vids.length}`);
     if (recs.length > 0) parts.push(`Rec ${recsDone}/${recs.length}`);
+    if (coreRow) parts.push(`Core CS ${coreDone}/1`);
     return parts.join(' · ');
   };
 
@@ -494,7 +515,7 @@ export const PlanPage: React.FC = () => {
                   </p>
                 )}
 
-                {/* Per-problem toggles on composite DSA day/week/month rows (single shared progress[p.id]!) */}
+                {/* Per-problem buttons open the same ProblemSheet as DSA — never change status in one tap */}
                 {isCompositeDsa && childInfo && childInfo.probs.length > 0 && childInfo.probs.length <= 10 && (
                   <div className="flex flex-wrap gap-1.5 pt-1">
                     {childInfo.probs.map((p) => {
@@ -503,8 +524,8 @@ export const PlanPage: React.FC = () => {
                         <button
                           key={p.id}
                           type="button"
-                          onClick={() => void toggleItemDone(p.id, 'dsa')}
-                          aria-label={solved ? `Undo LC ${p.number}` : `Mark LC ${p.number} solved`}
+                          onClick={() => setOpenProblem(findUnifiedProblemById(p.id, data.custom))}
+                          aria-label={`Open LC ${p.number}`}
                           className="tap-target px-2.5 rounded-[8px] inline-flex items-center gap-1 t-13 font-medium cursor-pointer"
                           style={{
                             background: solved ? 'var(--ok-soft)' : 'var(--surface-muted)',
@@ -913,6 +934,7 @@ export const PlanPage: React.FC = () => {
           </form>
         </div>
       )}
+      <ProblemSheet problem={openProblem} onClose={() => setOpenProblem(null)} />
     </div>
   );
 };

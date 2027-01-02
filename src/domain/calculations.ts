@@ -1,6 +1,7 @@
 import { PLAN } from '../plan';
 import type { PlanDsaProblem, PlanRecordingTopic } from '../plan';
 import type {
+  ApplicationRecord,
   DaySummary,
   PlanItemEdit,
   Profile,
@@ -9,6 +10,14 @@ import type {
   TaskArea,
   TaskRecord
 } from './types';
+
+/** Single source of truth for whether an application follow-up is due. */
+export function isFollowUpDue(app: ApplicationRecord, today: string): boolean {
+  if (app.stage !== 'Applied') return false;
+  if (app.followedUpDate) return false;
+  if (!app.followUpDate) return false;
+  return app.followUpDate <= today;
+}
 
 export const ROADMAP_START = '2027-01-01';
 export const ROADMAP_END = '2027-08-31';
@@ -922,7 +931,8 @@ export function buildDayPlan(
       unfinishedTotal: allUnfinished.length,
       overdueFromEarlierWeeks: earlierUnfinished.length,
       scheduledToday: take,
-      stillBehindAfterToday: Math.max(0, allUnfinished.length - take)
+      // "Behind" counts ONLY earlier weeks, never what is still due this week.
+      stillBehindAfterToday: Math.max(0, earlierUnfinished.length - take)
     };
   }
 

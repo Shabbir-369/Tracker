@@ -20,8 +20,8 @@ describe('Step 6 — Applications Screen', () => {
     renderApps('day-one', '/applications');
     expect(screen.getByText('No applications yet')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Add first application' }));
-    fireEvent.change(screen.getByPlaceholderText('Company'), { target: { value: 'Beta Corp' } });
-    fireEvent.change(screen.getByPlaceholderText('Role'), { target: { value: 'SDE Intern' } });
+    fireEvent.change(screen.getByLabelText('Company'), { target: { value: 'Beta Corp' } });
+    fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'SDE Intern' } });
     fireEvent.change(screen.getByLabelText('Applied date'), { target: { value: '2027-01-10' } });
     expect(screen.getByLabelText('Follow-up date')).toHaveValue('2027-01-15');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));

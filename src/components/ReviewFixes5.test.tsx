@@ -32,10 +32,12 @@ describe('5 review fixes — failing tests first', () => {
     expect(screen.queryByRole('button', { name: 'Toggle 1' })).not.toBeInTheDocument();
     unmount();
 
-    // Ticking LC 2235 inside Plan January DSA list updates Plan row state to "1 / 2"
+    // Opening LC 2235 inside Plan January DSA list opens the shared ProblemSheet; saving updates Plan row to "1 / 2"
     renderAt('/plan?group=dsa');
-    const lc2235Btn = screen.getByRole('button', { name: /Mark LC 2235/ });
+    const lc2235Btn = screen.getByRole('button', { name: /Open LC 2235/ });
     fireEvent.click(lc2235Btn);
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'solved' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save log' }));
     expect((await screen.findAllByText('1 / 2')).length).toBeGreaterThanOrEqual(1);
   });
 
@@ -81,7 +83,7 @@ describe('5 review fixes — failing tests first', () => {
       'dev-lec-5'
     ]);
     expect(plan.devBehind?.overdueFromEarlierWeeks).toBe(9);
-    expect(plan.devBehind?.stillBehindAfterToday).toBe(11);
+    expect(plan.devBehind?.stillBehindAfterToday).toBe(3);
   });
 
   it('4. includes Week 1 "Resume" as a task in buildDayPlan and inside This week summary', () => {

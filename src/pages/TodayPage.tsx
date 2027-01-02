@@ -19,6 +19,7 @@ import {
   countMissedDaysBefore,
   formatProblemTitle,
   getDailyPlan,
+  isFollowUpDue,
   isSolvedStatus,
   isSunday,
   listDatesInRange
@@ -232,14 +233,7 @@ export const TodayPage: React.FC = () => {
   }, [expandedArea, weekSummary.week, data.profile, data.edits]);
 
   const dueFollowUps = useMemo(
-    () =>
-      Object.values(data.applications).filter(
-        (a) =>
-          a.followUpDate &&
-          a.followUpDate <= today &&
-          a.stage !== 'Offer' &&
-          a.stage !== 'Rejected'
-      ),
+    () => Object.values(data.applications).filter((a) => isFollowUpDue(a, today)),
     [data.applications, today]
   );
 

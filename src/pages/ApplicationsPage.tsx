@@ -3,10 +3,11 @@ import { useSearchParams } from 'react-router-dom';
 import { Check, Copy, ExternalLink, Plus, Trash2, X } from 'lucide-react';
 import { PLAN, type PlanRun } from '../plan';
 import { useStore } from '../data/store';
-import { addDays, formatDayMonth, getWeekInfo } from '../domain/calculations';
+import { addDays, formatDayMonth, getWeekInfo, isFollowUpDue } from '../domain/calculations';
 import type { ApplicationRecord, ApplicationStage } from '../domain/types';
 
 const STAGES: ApplicationStage[] = ['To apply', 'Applied', 'Assessment', 'Interview', 'Offer', 'Rejected'];
+const REFERRAL_STATUSES = ['Not contacted', 'Message sent', 'Requested', 'Referred', 'No reply', 'Declined'];
 
 type AppTab = 'list' | 'sources' | 'templates';
 
@@ -73,7 +74,8 @@ export const ApplicationsPage: React.FC = () => {
         appliedDate: '',
         followUpDate: '',
         referrals: '',
-        referralStatus: '',
+        referral2: '',
+        referralStatus: 'Not contacted',
         checklist: [false, false, false, false, false, false],
         notes: ''
       });
@@ -105,11 +107,12 @@ export const ApplicationsPage: React.FC = () => {
   };
 
   const week = useMemo(() => getWeekInfo(today), [today]);
+  // "Resume" is a task, NOT an application target — only numeric Apply values count here.
   const weekAppTarget = useMemo(() => {
     if (!week.inPlanTable) return 0;
     const row = PLAN.tables.weekByWeek.rows[week.weekNumber - 1];
     const txt = (row?.cells[6]?.text ?? '').trim();
-    return /^\d+$/.test(txt) ? Number(txt) : txt.toLowerCase() === 'resume' ? 1 : 0;
+    return /^\d+$/.test(txt) ? Number(txt) : 0;
   }, [week]);
 
   const allApps = useMemo(
@@ -129,7 +132,7 @@ export const ApplicationsPage: React.FC = () => {
     () =>
       allApps.filter(
         (a) =>
-          Boolean(a.referrals?.trim()) &&
+          (Boolean(a.referrals?.trim()) || Boolean(a.referral2?.trim())) &&
           ((a.appliedDate && a.appliedDate >= week.start && a.appliedDate <= week.end) ||
             (!a.appliedDate && a.stage !== 'To apply'))
       ).length,
@@ -168,13 +171,23 @@ export const ApplicationsPage: React.FC = () => {
 
   const handleStageQuickChange = async (app: ApplicationRecord, stage: ApplicationStage) => {
     const appliedDate = app.appliedDate || (stage === 'Applied' ? today : '');
-    const followUpDate =
-      app.followUpDate || (stage === 'Applied' && appliedDate ? addDays(appliedDate, 5) : '');
+    const pastApplied = stage !== 'Applied' && stage !== 'To apply';
+    const followUpDate = pastApplied
+      ? undefined
+      : app.followUpDate || (stage === 'Applied' && appliedDate ? addDays(appliedDate, 5) : undefined);
     await saveApplication({
       ...app,
       stage,
       ...(appliedDate ? { appliedDate } : {}),
-      ...(followUpDate ? { followUpDate } : {})
+      followUpDate
+    });
+  };
+
+  const handleMarkFollowedUp = async (app: ApplicationRecord) => {
+    await saveApplication({
+      ...app,
+      followedUpDate: today,
+      followUpDate: undefined
     });
   };
 
@@ -185,8 +198,10 @@ export const ApplicationsPage: React.FC = () => {
     try {
       const stage = draft.stage ?? 'To apply';
       const appliedDate = draft.appliedDate || (stage === 'Applied' ? today : '');
-      const followUpDate =
-        draft.followUpDate || (appliedDate ? addDays(appliedDate, 5) : '');
+      const pastApplied = stage !== 'Applied' && stage !== 'To apply';
+      const followUpDate = pastApplied
+        ? undefined
+        : draft.followUpDate || (appliedDate ? addDays(appliedDate, 5) : undefined);
       await saveApplication({
         ...(draft.id ? { id: draft.id } : {}),
         company: draft.company,
@@ -195,8 +210,10 @@ export const ApplicationsPage: React.FC = () => {
         source: draft.source?.trim() || undefined,
         stage,
         appliedDate: appliedDate || undefined,
-        followUpDate: followUpDate || undefined,
+        followUpDate,
+        followedUpDate: draft.followedUpDate,
         referrals: draft.referrals?.trim() || undefined,
+        referral2: draft.referral2?.trim() || undefined,
         referralStatus: draft.referralStatus?.trim() || undefined,
         checklist: draft.checklist ?? [false, false, false, false, false, false],
         notes: draft.notes?.trim() || undefined
@@ -230,7 +247,9 @@ export const ApplicationsPage: React.FC = () => {
             This week
           </span>
           <span className="t-13" style={{ color: 'var(--text-secondary)' }}>
-            {appliedThisWeek} / {weekAppTarget} applied · {referralsThisWeek} {referralsThisWeek === 1 ? 'referral' : 'referrals'}
+            {weekAppTarget > 0
+              ? `${appliedThisWeek} / ${weekAppTarget} applied · ${referralsThisWeek} ${referralsThisWeek === 1 ? 'referral' : 'referrals'}`
+              : `${appliedThisWeek} applied · ${referralsThisWeek} ${referralsThisWeek === 1 ? 'referral' : 'referrals'}`}
           </span>
         </div>
         <p className="t-13" style={{ color: 'var(--text-secondary)' }}>
@@ -315,11 +334,7 @@ export const ApplicationsPage: React.FC = () => {
               <div className="flex flex-col gap-2">
                 {filteredApps.map((app) => {
                   const sc = stageStyle(app.stage);
-                  const followUpDue =
-                    Boolean(app.followUpDate) &&
-                    app.followUpDate! <= today &&
-                    app.stage !== 'Offer' &&
-                    app.stage !== 'Rejected';
+                  const followUpDue = isFollowUpDue(app, today);
                   const checkedCount = (app.checklist ?? []).filter(Boolean).length;
                   return (
                     <div key={app.id} className="surface-card p-3 flex flex-col gap-2">
@@ -352,15 +367,33 @@ export const ApplicationsPage: React.FC = () => {
                           ))}
                         </select>
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 t-13" style={{ color: 'var(--text-secondary)' }}>
-                        {app.appliedDate && <span>Applied {formatDayMonth(app.appliedDate)}</span>}
-                        {app.followUpDate && (
-                          <span style={{ color: followUpDue ? 'var(--warn)' : 'var(--text-secondary)', fontWeight: followUpDue ? 600 : 400 }}>
-                            {followUpDue ? `Follow-up due ${formatDayMonth(app.followUpDate)}` : `Follow-up ${formatDayMonth(app.followUpDate)}`}
-                          </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 t-13" style={{ color: 'var(--text-secondary)' }}>
+                          {app.appliedDate && <span>Applied {formatDayMonth(app.appliedDate)}</span>}
+                          {followUpDue && (
+                            <span style={{ color: 'var(--warn)', fontWeight: 600 }}>
+                              Follow-up due {formatDayMonth(app.followUpDate)}
+                            </span>
+                          )}
+                          {!followUpDue && app.stage === 'Applied' && app.followUpDate && !app.followedUpDate && (
+                            <span>Follow-up {formatDayMonth(app.followUpDate)}</span>
+                          )}
+                          {app.followedUpDate && <span>Followed up {formatDayMonth(app.followedUpDate)}</span>}
+                          {(app.referrals || app.referral2) && (
+                            <span>Referral: {app.referralStatus || 'Contacted'}</span>
+                          )}
+                          <span>Steps {checkedCount}/6</span>
+                        </div>
+                        {followUpDue && (
+                          <button
+                            type="button"
+                            onClick={() => void handleMarkFollowedUp(app)}
+                            className="tap-target px-3 rounded-[10px] t-13 font-medium cursor-pointer shrink-0"
+                            style={{ background: 'var(--warn-soft)', color: 'var(--warn)', border: '1px solid var(--border)' }}
+                          >
+                            Mark followed up
+                          </button>
                         )}
-                        {app.referrals && <span>Referral: {app.referralStatus || app.referrals}</span>}
-                        <span>Steps {checkedCount}/6</span>
                       </div>
                     </div>
                   );
@@ -420,7 +453,7 @@ export const ApplicationsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Application detail / edit sheet */}
+      {/* Application detail / edit sheet with sticky Save footer */}
       {draft && (
         <div
           className="fixed inset-0 z-40 flex items-end md:items-center justify-center p-0 md:p-4"
@@ -433,10 +466,11 @@ export const ApplicationsPage: React.FC = () => {
           <form
             onSubmit={handleSaveDraft}
             onClick={(e) => e.stopPropagation()}
-            className="surface-card w-full max-w-lg rounded-b-none md:rounded-[10px] p-4 flex flex-col gap-3 max-h-[90vh] overflow-y-auto"
+            className="surface-card w-full max-w-lg rounded-b-none md:rounded-[10px] flex flex-col max-h-[90vh] overflow-hidden"
           >
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="t-18 font-semibold" style={{ color: 'var(--text)' }}>
+            {/* Fixed header */}
+            <div className="px-4 py-3 border-b flex items-center justify-between gap-2 shrink-0" style={{ borderColor: 'var(--border)' }}>
+              <h2 className="t-18 font-semibold truncate" style={{ color: 'var(--text)' }}>
                 {draft.id ? draft.company : 'Add application'}
               </h2>
               <button
@@ -450,73 +484,103 @@ export const ApplicationsPage: React.FC = () => {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 gap-2">
-              <input
-                type="text"
-                required
-                placeholder="Company"
-                value={draft.company ?? ''}
-                onChange={(e) => setDraft({ ...draft, company: e.target.value })}
-                className="tap-target px-3 rounded-[10px]"
-                style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
-              />
-              <input
-                type="text"
-                required
-                placeholder="Role"
-                value={draft.role ?? ''}
-                onChange={(e) => setDraft({ ...draft, role: e.target.value })}
-                className="tap-target px-3 rounded-[10px]"
-                style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
-              />
-              <div className="flex gap-2">
+            {/* Scrollable body with visible labels on every field */}
+            <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
+              <div className="flex flex-col gap-1">
+                <label htmlFor="app-company" className="t-13 font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  Company
+                </label>
                 <input
-                  type="url"
-                  placeholder="Job link (optional)"
-                  value={draft.link ?? ''}
-                  onChange={(e) => setDraft({ ...draft, link: e.target.value })}
-                  className="tap-target flex-1 min-w-0 px-3 rounded-[10px]"
-                  style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
-                />
-                {draft.link && (
-                  <a
-                    href={draft.link}
-                    target="_blank"
-                    rel="noreferrer"
-                    aria-label="Open job link"
-                    className="tap-target px-3 rounded-[10px] inline-flex items-center justify-center"
-                    style={{ background: 'var(--surface-muted)', color: 'var(--text)' }}
-                  >
-                    <ExternalLink size={16} />
-                  </a>
-                )}
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <input
+                  id="app-company"
                   type="text"
-                  placeholder="Source"
-                  value={draft.source ?? ''}
-                  onChange={(e) => setDraft({ ...draft, source: e.target.value })}
+                  required
+                  value={draft.company ?? ''}
+                  onChange={(e) => setDraft({ ...draft, company: e.target.value })}
                   className="tap-target px-3 rounded-[10px]"
                   style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
                 />
-                <select
-                  aria-label="Application stage"
-                  value={draft.stage ?? 'To apply'}
-                  onChange={(e) => setDraft({ ...draft, stage: e.target.value as ApplicationStage })}
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label htmlFor="app-role" className="t-13 font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  Role
+                </label>
+                <input
+                  id="app-role"
+                  type="text"
+                  required
+                  value={draft.role ?? ''}
+                  onChange={(e) => setDraft({ ...draft, role: e.target.value })}
                   className="tap-target px-3 rounded-[10px]"
                   style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
-                >
-                  {STAGES.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
+
+              <div className="flex flex-col gap-1">
+                <label htmlFor="app-link" className="t-13 font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  Job link
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="app-link"
+                    type="url"
+                    value={draft.link ?? ''}
+                    onChange={(e) => setDraft({ ...draft, link: e.target.value })}
+                    className="tap-target flex-1 min-w-0 px-3 rounded-[10px]"
+                    style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
+                  />
+                  {draft.link && (
+                    <a
+                      href={draft.link}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="Open job link"
+                      className="tap-target px-3 rounded-[10px] inline-flex items-center justify-center"
+                      style={{ background: 'var(--surface-muted)', color: 'var(--text)' }}
+                    >
+                      <ExternalLink size={16} />
+                    </a>
+                  )}
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-2">
                 <div className="flex flex-col gap-1">
-                  <label htmlFor="app-applied" className="t-13" style={{ color: 'var(--text-secondary)' }}>
+                  <label htmlFor="app-source" className="t-13 font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    Source
+                  </label>
+                  <input
+                    id="app-source"
+                    type="text"
+                    value={draft.source ?? ''}
+                    onChange={(e) => setDraft({ ...draft, source: e.target.value })}
+                    className="tap-target px-3 rounded-[10px]"
+                    style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="app-stage" className="t-13 font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    Stage
+                  </label>
+                  <select
+                    id="app-stage"
+                    value={draft.stage ?? 'To apply'}
+                    onChange={(e) => setDraft({ ...draft, stage: e.target.value as ApplicationStage })}
+                    className="tap-target px-3 rounded-[10px]"
+                    style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
+                  >
+                    {STAGES.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="app-applied" className="t-13 font-medium" style={{ color: 'var(--text-secondary)' }}>
                     Applied date
                   </label>
                   <input
@@ -536,7 +600,7 @@ export const ApplicationsPage: React.FC = () => {
                   />
                 </div>
                 <div className="flex flex-col gap-1">
-                  <label htmlFor="app-followup" className="t-13" style={{ color: 'var(--text-secondary)' }}>
+                  <label htmlFor="app-followup" className="t-13 font-medium" style={{ color: 'var(--text-secondary)' }}>
                     Follow-up date
                   </label>
                   <input
@@ -549,62 +613,102 @@ export const ApplicationsPage: React.FC = () => {
                   />
                 </div>
               </div>
+
               <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  placeholder="Referral people"
-                  value={draft.referrals ?? ''}
-                  onChange={(e) => setDraft({ ...draft, referrals: e.target.value })}
-                  className="tap-target px-3 rounded-[10px]"
-                  style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
-                />
-                <input
-                  type="text"
-                  placeholder="Referral status"
-                  value={draft.referralStatus ?? ''}
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="app-ref1" className="t-13 font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    Referral 1
+                  </label>
+                  <input
+                    id="app-ref1"
+                    type="text"
+                    value={draft.referrals ?? ''}
+                    onChange={(e) => setDraft({ ...draft, referrals: e.target.value })}
+                    className="tap-target px-3 rounded-[10px]"
+                    style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="app-ref2" className="t-13 font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    Referral 2
+                  </label>
+                  <input
+                    id="app-ref2"
+                    type="text"
+                    value={draft.referral2 ?? ''}
+                    onChange={(e) => setDraft({ ...draft, referral2: e.target.value })}
+                    className="tap-target px-3 rounded-[10px]"
+                    style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label htmlFor="app-ref-status" className="t-13 font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  Referral status
+                </label>
+                <select
+                  id="app-ref-status"
+                  value={draft.referralStatus ?? 'Not contacted'}
                   onChange={(e) => setDraft({ ...draft, referralStatus: e.target.value })}
                   className="tap-target px-3 rounded-[10px]"
                   style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
+                >
+                  {REFERRAL_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label htmlFor="app-notes" className="t-13 font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  Notes
+                </label>
+                <textarea
+                  id="app-notes"
+                  rows={2}
+                  value={draft.notes ?? ''}
+                  onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
+                  className="px-3 py-2 rounded-[10px] resize-y"
+                  style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
                 />
               </div>
-              <textarea
-                rows={2}
-                placeholder="Notes"
-                value={draft.notes ?? ''}
-                onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
-                className="px-3 py-2 rounded-[10px] resize-y"
-                style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
-              />
+
+              {/* 6 how-to steps checklist per application */}
+              <div className="flex flex-col gap-1 border-t pt-2" style={{ borderColor: 'var(--border)' }}>
+                <p className="t-13 font-semibold" style={{ color: 'var(--text)' }}>
+                  How to apply checklist
+                </p>
+                {HOW_TO_STEPS.map((stepText, idx) => {
+                  const list = draft.checklist ?? [false, false, false, false, false, false];
+                  const checked = Boolean(list[idx]);
+                  return (
+                    <label key={idx} className="tap-target flex items-start gap-2 py-1 cursor-pointer t-13" style={{ color: 'var(--text)' }}>
+                      <input
+                        type="checkbox"
+                        className="mt-1"
+                        checked={checked}
+                        onChange={() => {
+                          const next = [...list];
+                          while (next.length < 6) next.push(false);
+                          next[idx] = !checked;
+                          setDraft({ ...draft, checklist: next });
+                        }}
+                      />
+                      <span>{stepText}</span>
+                    </label>
+                  );
+                })}
+              </div>
             </div>
 
-            {/* 6 how-to steps checklist per application */}
-            <div className="flex flex-col gap-1 border-t pt-2" style={{ borderColor: 'var(--border)' }}>
-              <p className="t-13 font-semibold" style={{ color: 'var(--text)' }}>
-                How to apply checklist
-              </p>
-              {HOW_TO_STEPS.map((stepText, idx) => {
-                const list = draft.checklist ?? [false, false, false, false, false, false];
-                const checked = Boolean(list[idx]);
-                return (
-                  <label key={idx} className="tap-target flex items-start gap-2 py-1 cursor-pointer t-13" style={{ color: 'var(--text)' }}>
-                    <input
-                      type="checkbox"
-                      className="mt-1"
-                      checked={checked}
-                      onChange={() => {
-                        const next = [...list];
-                        while (next.length < 6) next.push(false);
-                        next[idx] = !checked;
-                        setDraft({ ...draft, checklist: next });
-                      }}
-                    />
-                    <span>{stepText}</span>
-                  </label>
-                );
-              })}
-            </div>
-
-            <div className="flex items-center justify-between gap-2 pt-1">
+            {/* Sticky bottom footer — Save always visible while scrolling */}
+            <div
+              className="px-4 py-3 border-t flex items-center justify-between gap-2 shrink-0"
+              style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+            >
               {draft.id ? (
                 <button
                   type="button"

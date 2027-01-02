@@ -146,6 +146,9 @@ export interface DaySummary {
   minutes: number;
   completedCount: number;
   areaCounts?: Record<string, number>;
+  aptitudeAccuracy?: number;
+  mockScore?: number;
+  fillerWpm?: number;
 }
 
 export type ApplicationStage =
@@ -165,7 +168,9 @@ export interface ApplicationRecord {
   stage: ApplicationStage;
   appliedDate?: string;
   followUpDate?: string;
+  followedUpDate?: string;
   referrals?: string;
+  referral2?: string;
   referralStatus?: string;
   checklist?: boolean[];
   notes?: string;

@@ -51,7 +51,7 @@ describe('Scheduler & weekly routine fixes (failing tests first)', () => {
     const devIds = plan.items.filter((i) => i.area === 'development').map((i) => i.sourceId);
     expect(devIds).toEqual(['dev-lec-0', 'dev-lec-1', 'dev-lec-2', 'dev-lec-3', 'dev-lec-4', 'dev-lec-5']);
     expect(plan.devBehind?.overdueFromEarlierWeeks).toBe(9);
-    expect(plan.devBehind?.stillBehindAfterToday).toBe(11);
+    expect(plan.devBehind?.stillBehindAfterToday).toBe(3);
   });
 
   it('3. sets weekly re-solve target = daily re-solves + Sunday 5 (11 in week 2) and schedules none when nothing is solved yet', () => {
