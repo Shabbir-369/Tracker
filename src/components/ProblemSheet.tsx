@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ExternalLink, Play, X } from 'lucide-react';
 import { useStore } from '../data/store';
 import type { ProgressStatus } from '../domain/types';
-import { isSolvedStatus } from '../domain/calculations';
+import { formatDayMonth } from '../domain/calculations';
 import { statusLabel, type UnifiedProblem } from '../domain/dsa';
 
 interface Props {
@@ -12,7 +12,7 @@ interface Props {
 }
 
 const STATUS_OPTIONS: { value: ProgressStatus; label: string }[] = [
-  { value: 'unseen', label: 'Unseen' },
+  { value: 'unseen', label: 'Not started' },
   { value: 'attempted', label: 'Attempted' },
   { value: 'solved_help', label: 'Solved with help' },
   { value: 'solved', label: 'Solved' }
@@ -21,11 +21,10 @@ const STATUS_OPTIONS: { value: ProgressStatus; label: string }[] = [
 export const ProblemSheet: React.FC<Props> = ({ problem, isResolve = false, onClose }) => {
   const { data, today, logProgress, startTimer } = useStore();
   const existing = problem ? data.progress[problem.id] : undefined;
-  const hideMistakeInitially = Boolean(
-    isResolve || (existing && isSolvedStatus(existing.status) && existing.mistake && isResolve)
-  );
+  const isRetry = !isResolve && Boolean(existing && existing.status === 'attempted' && !existing.firstSolvedDate);
+  const hideMistakeInitially = isResolve;
 
-  const [status, setStatus] = useState<ProgressStatus>('solved');
+  const [status, setStatus] = useState<ProgressStatus | ''>('');
   const [minutes, setMinutes] = useState(30);
   const [note, setNote] = useState('');
   const [mistake, setMistake] = useState('');
@@ -36,7 +35,8 @@ export const ProblemSheet: React.FC<Props> = ({ problem, isResolve = false, onCl
   useEffect(() => {
     if (!problem) return;
     const rec = data.progress[problem.id];
-    setStatus(rec?.status && rec.status !== 'done' ? rec.status : 'solved');
+    // Never preselect old status — user chooses explicitly before saving.
+    setStatus('');
     setMinutes(isResolve ? data.profile.estimates.resolve : data.profile.estimates.newProblem);
     setNote(rec?.note ?? '');
     setMistake(rec?.mistake ?? '');
@@ -48,6 +48,10 @@ export const ProblemSheet: React.FC<Props> = ({ problem, isResolve = false, onCl
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!status) {
+      setErr('Choose a status before saving.');
+      return;
+    }
     setSaving(true);
     setErr(null);
     try {
@@ -91,7 +95,7 @@ export const ProblemSheet: React.FC<Props> = ({ problem, isResolve = false, onCl
             <p className="t-13" style={{ color: 'var(--text-secondary)' }}>
               {problem.topic}
               {problem.difficulty ? ` · ${problem.difficulty}` : ''}
-              {isResolve ? ' · Re-solve' : ''}
+              {isResolve ? ' · Re-solve' : isRetry ? ' · Retry' : ''}
             </p>
           </div>
           <button
@@ -150,10 +154,11 @@ export const ProblemSheet: React.FC<Props> = ({ problem, isResolve = false, onCl
             <select
               id="prob-status"
               value={status}
-              onChange={(e) => setStatus(e.target.value as ProgressStatus)}
+              onChange={(e) => setStatus(e.target.value as ProgressStatus | '')}
               className="tap-target px-3 rounded-[10px]"
               style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
             >
+              <option value="">Choose status...</option>
               {STATUS_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>
                   {o.label}
@@ -228,7 +233,7 @@ export const ProblemSheet: React.FC<Props> = ({ problem, isResolve = false, onCl
             <p className="t-13" style={{ color: 'var(--text-secondary)' }}>
               Current: {statusLabel(existing.status)} · {existing.attempts}{' '}
               {existing.attempts === 1 ? 'attempt' : 'attempts'} · {existing.minutes}m
-              {existing.lastDate ? ` · Last: ${existing.lastDate}` : ''}
+              {existing.lastDate ? ` · Last: ${formatDayMonth(existing.lastDate)}` : ''}
             </p>
           </div>
         )}
@@ -250,8 +255,8 @@ export const ProblemSheet: React.FC<Props> = ({ problem, isResolve = false, onCl
           </button>
           <button
             type="submit"
-            disabled={saving}
-            className="tap-target px-4 rounded-[10px] font-medium cursor-pointer"
+            disabled={!status || saving}
+            className="tap-target px-4 rounded-[10px] font-medium cursor-pointer disabled:opacity-50"
             style={{ background: 'var(--accent)', color: 'var(--accent-text)', border: 'none' }}
           >
             {saving ? 'Saving...' : 'Save log'}

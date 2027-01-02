@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ChevronDown, ChevronRight, Plus, Trash2, Edit2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Plus, Trash2, Edit2, RotateCcw } from 'lucide-react';
 import { useStore } from '../data/store';
-import { buildDayPlan, isSolvedStatus } from '../domain/calculations';
+import { buildDayPlan, formatDayMonth, isSolvedStatus, isSunday } from '../domain/calculations';
 import {
   buildHistoryList,
   buildRoadmapGroups,
@@ -15,7 +15,7 @@ import {
   type HistoryEntry,
   type UnifiedProblem
 } from '../domain/dsa';
-import type { ProgressStatus } from '../domain/types';
+import type { AttemptRecord, ProgressStatus } from '../domain/types';
 import { ProblemSheet } from '../components/ProblemSheet';
 
 type DsaView = 'up-next' | 'roadmap' | 'revise' | 'all' | 'striver' | 'history';
@@ -29,20 +29,23 @@ const VIEWS: { id: DsaView; label: string }[] = [
   { id: 'history', label: 'History' }
 ];
 
-function statusColors(status: ProgressStatus | undefined): { bg: string; color: string } {
-  if (isSolvedStatus(status)) return { bg: 'var(--ok-soft)', color: 'var(--ok)' };
-  if (status === 'attempted') return { bg: 'var(--warn-soft)', color: 'var(--warn)' };
+function badgeStyle(label: string): { bg: string; color: string } {
+  if (label === 'Solved' || label === 'Solved with help' || label === 'Done') {
+    return { bg: 'var(--ok-soft)', color: 'var(--ok)' };
+  }
+  if (label === 'Attempted' || label === 'Retry') {
+    return { bg: 'var(--warn-soft)', color: 'var(--warn)' };
+  }
   return { bg: 'var(--surface-muted)', color: 'var(--text-secondary)' };
 }
 
 const ProblemRow: React.FC<{
   problem: UnifiedProblem;
-  status?: ProgressStatus;
-  lastAttempt?: string;
-  extraMeta?: string;
+  badgeText: string;
+  subtitle: string;
   onOpen: () => void;
-}> = ({ problem, status, lastAttempt, extraMeta, onOpen }) => {
-  const sc = statusColors(status);
+}> = ({ problem, badgeText, subtitle, onOpen }) => {
+  const sc = badgeStyle(badgeText);
   return (
     <button
       type="button"
@@ -54,24 +57,24 @@ const ProblemRow: React.FC<{
         <p className="t-15 font-medium leading-snug break-words" style={{ color: 'var(--text)' }}>
           {problem.displayTitle}
         </p>
-        <p className="t-13 leading-snug break-words" style={{ color: 'var(--text-secondary)' }}>
-          {problem.topic}
-          {extraMeta ? ` · ${extraMeta}` : ''}
-          {lastAttempt ? ` · ${lastAttempt}` : ''}
-        </p>
+        {subtitle && (
+          <p className="t-13 leading-snug break-words" style={{ color: 'var(--text-secondary)' }}>
+            {subtitle}
+          </p>
+        )}
       </div>
       <span
         className="t-13 px-2 py-0.5 rounded-[6px] shrink-0 font-medium"
         style={{ background: sc.bg, color: sc.color }}
       >
-        {statusLabel(status)}
+        {badgeText}
       </span>
     </button>
   );
 };
 
 export const DsaPage: React.FC = () => {
-  const { today, data, addCustomDsaProblem, updateAttempt, removeAttempt } = useStore();
+  const { today, data, addCustomDsaProblem, updateAttempt, removeAttempt, restoreAttempt } = useStore();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const rawView = searchParams.get('view') as DsaView | null;
@@ -88,6 +91,7 @@ export const DsaPage: React.FC = () => {
   const [striverLimit, setStriverLimit] = useState(40);
   const [striverTopic, setStriverTopic] = useState<string>('all');
   const [expandedMonths, setExpandedMonths] = useState<Set<string>>(new Set(['2027-01']));
+  const [waitingOpen, setWaitingOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newTopic, setNewTopic] = useState('');
@@ -96,6 +100,7 @@ export const DsaPage: React.FC = () => {
   const [editStatus, setEditStatus] = useState<ProgressStatus>('solved');
   const [editMinutes, setEditMinutes] = useState(30);
   const [editNote, setEditNote] = useState('');
+  const [deletedUndo, setDeletedUndo] = useState<{ sourceId: string; attempt: AttemptRecord } | null>(null);
 
   const setView = (next: DsaView) => {
     const params = new URLSearchParams(searchParams);
@@ -131,7 +136,7 @@ export const DsaPage: React.FC = () => {
     [openId, data.custom]
   );
 
-  // Up next: today's planned DSA problems + following unsolved problems
+  // Up next: today's planned DSA problems + following unsolved problems (never-solved Attempted stays here as "Retry")
   const upNextList = useMemo(() => {
     const preview = buildDayPlan(today, data.profile, data.edits, data.progress, data.tasks);
     const todayIds = preview.items
@@ -152,6 +157,10 @@ export const DsaPage: React.FC = () => {
     () => getDueRevisions(data.progress, data.custom, today),
     [data.progress, data.custom, today]
   );
+  const dueTodayLimit = isSunday(today) ? 5 : 1;
+  const reviseToday = reviseQueue.slice(0, dueTodayLimit);
+  const reviseWaiting = reviseQueue.slice(dueTodayLimit);
+
   const historyEntries = useMemo(
     () => buildHistoryList(data.progress, data.custom),
     [data.progress, data.custom]
@@ -209,6 +218,12 @@ export const DsaPage: React.FC = () => {
     });
   };
 
+  const labelForUpNext = (id: string): string => {
+    const rec = data.progress[id];
+    if (rec?.status === 'attempted' && !rec.firstSolvedDate) return 'Retry';
+    return statusLabel(rec?.status);
+  };
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-baseline justify-between gap-2">
@@ -220,12 +235,8 @@ export const DsaPage: React.FC = () => {
         </span>
       </div>
 
-      {/* Scrollable view tabs */}
-      <div
-        className="flex gap-1 overflow-x-auto pb-1 -mx-1 px-1"
-        role="tablist"
-        aria-label="DSA views"
-      >
+      {/* Two rows of three — every view visible, nothing cut off */}
+      <div className="grid grid-cols-3 gap-1.5" role="tablist" aria-label="DSA views">
         {VIEWS.map((v) => {
           const active = view === v.id;
           return (
@@ -234,13 +245,8 @@ export const DsaPage: React.FC = () => {
               type="button"
               role="tab"
               aria-selected={active}
-              ref={(el) => {
-                if (active && el && typeof el.scrollIntoView === 'function') {
-                  el.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-                }
-              }}
               onClick={() => setView(v.id)}
-              className="tap-target px-3 rounded-[10px] t-13 font-medium shrink-0 cursor-pointer"
+              className="tap-target px-2 rounded-[10px] t-13 font-medium cursor-pointer text-center"
               style={{
                 background: active ? 'var(--accent-soft)' : 'var(--surface)',
                 color: active ? 'var(--accent)' : 'var(--text-secondary)',
@@ -266,15 +272,19 @@ export const DsaPage: React.FC = () => {
               </p>
             ) : (
               <div className="surface-card divide-y" style={{ borderColor: 'var(--border)' }}>
-                {upNextList.todayProbs.map((p) => (
-                  <ProblemRow
-                    key={p.id}
-                    problem={p}
-                    status={data.progress[p.id]?.status}
-                    lastAttempt={data.progress[p.id]?.lastDate}
-                    onOpen={() => openProblem(p.id)}
-                  />
-                ))}
+                {upNextList.todayProbs.map((p) => {
+                  const rec = data.progress[p.id];
+                  const sub = [p.topic, rec?.lastDate ? formatDayMonth(rec.lastDate) : ''].filter(Boolean).join(' · ');
+                  return (
+                    <ProblemRow
+                      key={p.id}
+                      problem={p}
+                      badgeText={labelForUpNext(p.id)}
+                      subtitle={sub}
+                      onOpen={() => openProblem(p.id)}
+                    />
+                  );
+                })}
               </div>
             )}
           </section>
@@ -284,21 +294,25 @@ export const DsaPage: React.FC = () => {
               Following
             </h2>
             <div className="surface-card divide-y" style={{ borderColor: 'var(--border)' }}>
-              {upNextList.following.map((p) => (
-                <ProblemRow
-                  key={p.id}
-                  problem={p}
-                  status={data.progress[p.id]?.status}
-                  lastAttempt={data.progress[p.id]?.lastDate}
-                  onOpen={() => openProblem(p.id)}
-                />
-              ))}
+              {upNextList.following.map((p) => {
+                const rec = data.progress[p.id];
+                const sub = [p.topic, rec?.lastDate ? formatDayMonth(rec.lastDate) : ''].filter(Boolean).join(' · ');
+                return (
+                  <ProblemRow
+                    key={p.id}
+                    problem={p}
+                    badgeText={labelForUpNext(p.id)}
+                    subtitle={sub}
+                    onOpen={() => openProblem(p.id)}
+                  />
+                );
+              })}
             </div>
           </section>
         </div>
       )}
 
-      {/* 2. Roadmap */}
+      {/* 2. Roadmap — single topic on day heading, no repeated count or topic */}
       {view === 'roadmap' && (
         <div className="flex flex-col gap-2">
           {roadmapGroups.map((m) => {
@@ -327,36 +341,42 @@ export const DsaPage: React.FC = () => {
                 </button>
                 {isOpen && (
                   <div className="border-t divide-y" style={{ borderColor: 'var(--border)' }}>
-                    {m.buckets.map((b) => (
-                      <div key={b.key} className="px-4 py-2 flex flex-col gap-1" style={{ borderColor: 'var(--border)' }}>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="t-13 font-semibold" style={{ color: 'var(--text)' }}>
-                            {b.label}
-                          </span>
-                          <span className="t-13" style={{ color: 'var(--text-secondary)' }}>
-                            {b.solved} / {b.total}
-                          </span>
-                        </div>
-                        {b.topics.map((tp) => (
-                          <div key={`${b.key}-${tp.topic}`} className="flex flex-col">
-                            <span className="t-13" style={{ color: 'var(--text-secondary)' }}>
-                              {tp.topic} ({tp.solved}/{tp.problems.length})
+                    {m.buckets.map((b) => {
+                      const singleTopic = b.topics.length === 1 ? b.topics[0]!.topic : null;
+                      return (
+                        <div key={b.key} className="px-4 py-2 flex flex-col gap-1" style={{ borderColor: 'var(--border)' }}>
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="t-13 font-semibold" style={{ color: 'var(--text)' }}>
+                              {b.label}
+                              {singleTopic ? ` · ${singleTopic}` : ''}
                             </span>
-                            <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
-                              {tp.problems.map((p) => (
+                            <span className="t-13 shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                              {b.solved} / {b.total}
+                            </span>
+                          </div>
+                          <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                            {b.topics.flatMap((tp) => tp.problems).map((p) => {
+                              const rec = data.progress[p.id];
+                              const sub = [
+                                !singleTopic ? p.topic : '',
+                                rec?.lastDate ? formatDayMonth(rec.lastDate) : ''
+                              ]
+                                .filter(Boolean)
+                                .join(' · ');
+                              return (
                                 <ProblemRow
                                   key={p.id}
                                   problem={p}
-                                  status={data.progress[p.id]?.status}
-                                  lastAttempt={data.progress[p.id]?.lastDate}
+                                  badgeText={statusLabel(rec?.status)}
+                                  subtitle={sub}
                                   onOpen={() => openProblem(p.id)}
                                 />
-                              ))}
-                            </div>
+                              );
+                            })}
                           </div>
-                        ))}
-                      </div>
-                    ))}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </section>
@@ -365,32 +385,54 @@ export const DsaPage: React.FC = () => {
         </div>
       )}
 
-      {/* 3. Revise */}
+      {/* 3. Revise — today's due (1, or 5 Sunday), failed first; rest under collapsed Waiting (n) */}
       {view === 'revise' && (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-3">
           <p className="t-13" style={{ color: 'var(--text-secondary)' }}>
-            Due after 3, 7, and 21 days — sooner after an attempted failure. Hints stay hidden until you ask.
+            Due after 3, 7, and 21 days — failed re-solves first. Hints stay hidden until you ask.
           </p>
-          {reviseQueue.length === 0 ? (
+          {reviseToday.length === 0 ? (
             <div className="surface-card p-6 text-center t-15" style={{ color: 'var(--text-secondary)' }}>
               Nothing due for revision today.
             </div>
           ) : (
             <div className="surface-card divide-y" style={{ borderColor: 'var(--border)' }}>
-              {reviseQueue.map((item) => (
+              {reviseToday.map((item) => (
                 <ProblemRow
                   key={item.problem.id}
                   problem={item.problem}
-                  status={data.progress[item.problem.id]?.status}
-                  lastAttempt={item.lastDate}
-                  extraMeta={
-                    item.reason === 'failure'
-                      ? 'Retry now'
-                      : `${item.reason} review`
-                  }
+                  badgeText={item.reason === 'failure' ? 'Retry' : statusLabel(data.progress[item.problem.id]?.status)}
+                  subtitle={`Due ${formatDayMonth(item.dueDate)} · ${item.reason === 'failure' ? 'Failed re-solve' : `${item.reason} review`}`}
                   onOpen={() => openProblem(item.problem.id, true)}
                 />
               ))}
+            </div>
+          )}
+
+          {reviseWaiting.length > 0 && (
+            <div className="surface-card overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setWaitingOpen((v) => !v)}
+                className="tap-target w-full px-4 py-2 flex items-center justify-between t-15 font-medium cursor-pointer"
+                style={{ background: 'transparent', color: 'var(--text)', border: 'none' }}
+              >
+                <span>Waiting ({reviseWaiting.length})</span>
+                {waitingOpen ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
+              </button>
+              {waitingOpen && (
+                <div className="border-t divide-y" style={{ borderColor: 'var(--border)' }}>
+                  {reviseWaiting.map((item) => (
+                    <ProblemRow
+                      key={item.problem.id}
+                      problem={item.problem}
+                      badgeText={statusLabel(data.progress[item.problem.id]?.status)}
+                      subtitle={`Due ${formatDayMonth(item.dueDate)} · ${item.reason === 'failure' ? 'Failed re-solve' : `${item.reason} review`}`}
+                      onOpen={() => openProblem(item.problem.id, true)}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -430,7 +472,7 @@ export const DsaPage: React.FC = () => {
               style={{ background: 'var(--surface)', color: 'var(--text)', border: '1px solid var(--border)' }}
             >
               <option value="all">All status</option>
-              <option value="unseen">Unseen</option>
+              <option value="unseen">Not started</option>
               <option value="attempted">Attempted</option>
               <option value="solved_help">With help</option>
               <option value="solved">Solved</option>
@@ -472,15 +514,19 @@ export const DsaPage: React.FC = () => {
           </p>
 
           <div className="surface-card divide-y" style={{ borderColor: 'var(--border)' }}>
-            {filteredAll.slice(0, allLimit).map((p) => (
-              <ProblemRow
-                key={p.id}
-                problem={p}
-                status={data.progress[p.id]?.status}
-                lastAttempt={data.progress[p.id]?.lastDate}
-                onOpen={() => openProblem(p.id)}
-              />
-            ))}
+            {filteredAll.slice(0, allLimit).map((p) => {
+              const rec = data.progress[p.id];
+              const sub = [p.topic, rec?.lastDate ? formatDayMonth(rec.lastDate) : ''].filter(Boolean).join(' · ');
+              return (
+                <ProblemRow
+                  key={p.id}
+                  problem={p}
+                  badgeText={statusLabel(rec?.status)}
+                  subtitle={sub}
+                  onOpen={() => openProblem(p.id)}
+                />
+              );
+            })}
           </div>
 
           {allLimit < filteredAll.length && (
@@ -496,11 +542,11 @@ export const DsaPage: React.FC = () => {
         </div>
       )}
 
-      {/* 5. Striver sheet (474-entry bundled A2Z catalogue) */}
+      {/* 5. Striver sheet */}
       {view === 'striver' && (
         <div className="flex flex-col gap-3">
           <p className="t-13" style={{ color: 'var(--text-secondary)' }}>
-            Bundled catalogue: {striverAll.length} entries (plan text says 495). Matching problems share your roadmap progress.
+            {striverAll.length} entries. Matching problems share your roadmap progress.
           </p>
           <div className="flex gap-2">
             <input
@@ -533,16 +579,21 @@ export const DsaPage: React.FC = () => {
             </select>
           </div>
           <div className="surface-card divide-y" style={{ borderColor: 'var(--border)' }}>
-            {filteredStriver.slice(0, striverLimit).map((p, idx) => (
-              <ProblemRow
-                key={`${p.id}-${idx}`}
-                problem={p}
-                status={data.progress[p.id]?.status}
-                lastAttempt={data.progress[p.id]?.lastDate}
-                extraMeta={p.difficulty}
-                onOpen={() => openProblem(p.id)}
-              />
-            ))}
+            {filteredStriver.slice(0, striverLimit).map((p, idx) => {
+              const rec = data.progress[p.id];
+              const sub = [p.topic, p.difficulty ?? '', rec?.lastDate ? formatDayMonth(rec.lastDate) : '']
+                .filter(Boolean)
+                .join(' · ');
+              return (
+                <ProblemRow
+                  key={`${p.id}-${idx}`}
+                  problem={p}
+                  badgeText={statusLabel(rec?.status)}
+                  subtitle={sub}
+                  onOpen={() => openProblem(p.id)}
+                />
+              );
+            })}
           </div>
           {striverLimit < filteredStriver.length && (
             <button
@@ -560,6 +611,28 @@ export const DsaPage: React.FC = () => {
       {/* 6. History */}
       {view === 'history' && (
         <div className="flex flex-col gap-2">
+          {deletedUndo && (
+            <div
+              className="px-3 py-2 rounded-[10px] flex items-center justify-between gap-2"
+              style={{ background: 'var(--surface-muted)', color: 'var(--text)' }}
+              role="status"
+            >
+              <span className="t-13">Attempt removed.</span>
+              <button
+                type="button"
+                onClick={() => {
+                  const u = deletedUndo;
+                  setDeletedUndo(null);
+                  void restoreAttempt(u.sourceId, u.attempt);
+                }}
+                className="tap-target px-3 rounded-[10px] inline-flex items-center gap-1 t-13 font-medium cursor-pointer"
+                style={{ background: 'var(--surface)', color: 'var(--accent)', border: '1px solid var(--border)' }}
+              >
+                <RotateCcw size={14} /> Undo
+              </button>
+            </div>
+          )}
+
           {historyEntries.length === 0 ? (
             <div className="surface-card p-6 text-center t-15" style={{ color: 'var(--text-secondary)' }}>
               No attempts logged yet.
@@ -567,7 +640,8 @@ export const DsaPage: React.FC = () => {
           ) : (
             <div className="surface-card divide-y" style={{ borderColor: 'var(--border)' }}>
               {historyEntries.map((h) => {
-                const sc = statusColors(h.status);
+                const label = statusLabel(h.status);
+                const sc = badgeStyle(label);
                 return (
                   <div
                     key={`${h.sourceId}-${h.attemptId}`}
@@ -579,7 +653,7 @@ export const DsaPage: React.FC = () => {
                         {h.problemTitle}
                       </p>
                       <p className="t-13" style={{ color: 'var(--text-secondary)' }}>
-                        {h.date || 'No date'} · {h.minutes}m{h.isResolve ? ' · Re-solve' : ''}
+                        {h.date ? formatDayMonth(h.date) : 'No date'} · {h.minutes}m{h.isResolve ? ' · Re-solve' : ''}
                       </p>
                       {h.note && (
                         <p className="t-13 mt-0.5 break-words" style={{ color: 'var(--text-secondary)' }}>
@@ -592,7 +666,7 @@ export const DsaPage: React.FC = () => {
                         className="t-13 px-2 py-0.5 rounded-[6px] font-medium"
                         style={{ background: sc.bg, color: sc.color }}
                       >
-                        {statusLabel(h.status)}
+                        {label}
                       </span>
                       <button
                         type="button"
@@ -611,7 +685,11 @@ export const DsaPage: React.FC = () => {
                       <button
                         type="button"
                         aria-label={`Remove attempt for ${h.problemTitle}`}
-                        onClick={() => void removeAttempt(h.sourceId, h.attemptId)}
+                        onClick={() => {
+                          void removeAttempt(h.sourceId, h.attemptId).then((removed) => {
+                            if (removed) setDeletedUndo({ sourceId: h.sourceId, attempt: removed });
+                          });
+                        }}
                         className="tap-target inline-flex items-center justify-center rounded-[10px] cursor-pointer"
                         style={{ background: 'transparent', color: 'var(--danger)', border: 'none' }}
                       >
@@ -657,7 +735,7 @@ export const DsaPage: React.FC = () => {
               required
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
-              placeholder="Title (e.g. LC 146: LRU Cache)"
+              placeholder="Title (e.g. LC 999: Custom Drill)"
               className="tap-target px-3 rounded-[10px]"
               style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
             />

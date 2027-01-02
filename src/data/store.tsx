@@ -204,8 +204,12 @@ export interface StoreContextValue {
     isResolve?: boolean;
   }) => Promise<void>;
   addCustomDsaProblem: (input: { title: string; topic?: string; url?: string; minutes?: number }) => Promise<string>;
+  addCustomPlanItem: (input: { title: string; area: TaskArea; minutes?: number; note?: string }) => Promise<string>;
+  updatePlanEdit: (itemId: string, patch: Partial<Omit<PlanItemEdit, 'updatedAt'>>) => Promise<void>;
+  resetPlanEdit: (itemId: string) => Promise<void>;
   updateAttempt: (sourceId: string, attemptId: string, patch: Partial<Omit<AttemptRecord, 'id'>>) => Promise<void>;
-  removeAttempt: (sourceId: string, attemptId: string) => Promise<void>;
+  removeAttempt: (sourceId: string, attemptId: string) => Promise<AttemptRecord | null>;
+  restoreAttempt: (sourceId: string, attempt: AttemptRecord) => Promise<void>;
   startTimer: (input: { sourceId?: string; taskId?: string; date?: string; title: string; area: TaskArea; estimateMinutes?: number }) => Promise<void>;
   pauseTimer: () => Promise<void>;
   resumeTimer: () => Promise<void>;
@@ -870,18 +874,87 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
     [commitAtomic, today]
   );
 
+  const addCustomPlanItem = useCallback(
+    async (input: { title: string; area: TaskArea; minutes?: number; note?: string }) => {
+      const prev = dataRef.current;
+      const id = makeId('custom-plan');
+      const item: CustomItem = {
+        id,
+        title: input.title.trim(),
+        area: input.area,
+        minutes: Math.max(1, Math.round(input.minutes ?? 30)),
+        ...(input.note?.trim() ? { note: input.note.trim() } : {}),
+        createdAt: Date.now()
+      };
+      await commitAtomic(
+        `custom/${id}`,
+        null,
+        item,
+        'plan.addCustom',
+        { [`custom/${id}`]: item },
+        { ...prev, custom: { ...prev.custom, [id]: item } }
+      );
+      return id;
+    },
+    [commitAtomic]
+  );
+
+  const updatePlanEdit = useCallback(
+    async (itemId: string, patch: Partial<Omit<PlanItemEdit, 'updatedAt'>>) => {
+      const prev = dataRef.current;
+      const oldEdit = prev.edits[itemId] ?? null;
+      const nextEdit: PlanItemEdit = { ...(oldEdit ?? {}), ...patch, updatedAt: Date.now() };
+      await commitAtomic(
+        `edits/${itemId}`,
+        oldEdit,
+        nextEdit,
+        'plan.edit',
+        { [`edits/${itemId}`]: nextEdit },
+        { ...prev, edits: { ...prev.edits, [itemId]: nextEdit } }
+      );
+    },
+    [commitAtomic]
+  );
+
+  const resetPlanEdit = useCallback(
+    async (itemId: string) => {
+      const prev = dataRef.current;
+      const oldEdit = prev.edits[itemId] ?? null;
+      if (!oldEdit) return;
+      const nextEdits = { ...prev.edits };
+      delete nextEdits[itemId];
+      await commitAtomic(
+        `edits/${itemId}`,
+        oldEdit,
+        null,
+        'plan.resetEdit',
+        { [`edits/${itemId}`]: null },
+        { ...prev, edits: nextEdits }
+      );
+    },
+    [commitAtomic]
+  );
+
   const removeAttempt = useCallback(
-    async (sourceId: string, attemptId: string) => {
+    async (sourceId: string, attemptId: string): Promise<AttemptRecord | null> => {
       const prev = dataRef.current;
       const existing = prev.progress[sourceId];
-      if (!existing) return;
+      if (!existing) return null;
       const baseLog: AttemptRecord[] =
         existing.attemptLog && existing.attemptLog.length > 0
           ? existing.attemptLog
-          : attemptId === `legacy-${sourceId}`
-            ? []
-            : [];
-      const nextLog = attemptId === `legacy-${sourceId}` ? [] : baseLog.filter((a) => a.id !== attemptId);
+          : [
+              {
+                id: `legacy-${sourceId}`,
+                date: existing.lastDate ?? existing.firstSolvedDate ?? today,
+                status: existing.status,
+                minutes: existing.minutes,
+                ...(existing.note ? { note: existing.note } : {}),
+                ...(existing.mistake ? { mistake: existing.mistake } : {})
+              }
+            ];
+      const removed = baseLog.find((a) => a.id === attemptId) ?? null;
+      const nextLog = baseLog.filter((a) => a.id !== attemptId);
       const nextProg = recomputeProgressFromAttempts(nextLog);
       const nextProgressMap = { ...prev.progress };
       if (nextProg) {
@@ -896,6 +969,29 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
         'dsa.attemptRemove',
         { [`progress/${sourceId}`]: nextProg },
         { ...prev, progress: nextProgressMap }
+      );
+      return removed;
+    },
+    [commitAtomic, today]
+  );
+
+  const restoreAttempt = useCallback(
+    async (sourceId: string, attempt: AttemptRecord) => {
+      const prev = dataRef.current;
+      const existing = prev.progress[sourceId] ?? null;
+      const baseLog: AttemptRecord[] = existing?.attemptLog ? [...existing.attemptLog] : [];
+      if (!baseLog.some((a) => a.id === attempt.id)) {
+        baseLog.push(attempt);
+      }
+      const nextProg = recomputeProgressFromAttempts(baseLog, existing?.note, existing?.mistake);
+      if (!nextProg) return;
+      await commitAtomic(
+        `progress/${sourceId}`,
+        existing,
+        nextProg,
+        'dsa.attemptRestore',
+        { [`progress/${sourceId}`]: nextProg },
+        { ...prev, progress: { ...prev.progress, [sourceId]: nextProg } }
       );
     },
     [commitAtomic]
@@ -1014,8 +1110,12 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
     removeTask,
     logProgress,
     addCustomDsaProblem,
+    addCustomPlanItem,
+    updatePlanEdit,
+    resetPlanEdit,
     updateAttempt,
     removeAttempt,
+    restoreAttempt,
     startTimer,
     pauseTimer,
     resumeTimer,

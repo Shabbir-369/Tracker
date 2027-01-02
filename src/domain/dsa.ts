@@ -145,9 +145,10 @@ export function getDueRevisions(
   const out: RevisionItem[] = [];
   for (const [id, rec] of Object.entries(progress)) {
     if (!rec) continue;
-    const isFailed = rec.status === 'attempted';
-    const hasSolve = Boolean(rec.firstSolvedDate) || isSolvedStatus(rec.status);
-    if (!isFailed && !hasSolve) continue;
+    // Never-solved attempted problems stay in Up next as "Retry", never in Revise.
+    const everSolved = Boolean(rec.firstSolvedDate) || isSolvedStatus(rec.status);
+    if (!everSolved) continue;
+    const isFailedResolve = rec.status === 'attempted';
 
     const prob = findUnifiedProblemById(id, custom);
     if (!prob) continue;
@@ -156,7 +157,7 @@ export function getDueRevisions(
     let reason: RevisionItem['reason'] = '3d';
     let baseDate = rec.lastDate ?? rec.firstSolvedDate ?? today;
 
-    if (isFailed) {
+    if (isFailedResolve) {
       intervalDays = 1;
       reason = 'failure';
       baseDate = rec.lastDate ?? today;
@@ -191,7 +192,13 @@ export function getDueRevisions(
       });
     }
   }
-  return out.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.problem.displayTitle.localeCompare(b.problem.displayTitle));
+  // Failed re-solves first, then oldest due date first.
+  return out.sort((a, b) => {
+    const aFail = a.reason === 'failure' ? 0 : 1;
+    const bFail = b.reason === 'failure' ? 0 : 1;
+    if (aFail !== bFail) return aFail - bFail;
+    return a.dueDate.localeCompare(b.dueDate) || a.problem.displayTitle.localeCompare(b.problem.displayTitle);
+  });
 }
 
 export interface RoadmapTopicGroup {
@@ -378,6 +385,6 @@ export function statusLabel(status: ProgressStatus | undefined): string {
     case 'skipped':
       return 'Skipped';
     default:
-      return 'Unseen';
+      return 'Not started';
   }
 }

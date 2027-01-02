@@ -7,11 +7,11 @@ const OUT_DIR = path.resolve('test-results/screens');
 const DSA_VIEWS = [
   { url: '/dsa?scenario=dsa-demo&view=up-next', file: 'dsa-up-next-390.png', expectText: 'Following' },
   { url: '/dsa?scenario=dsa-demo&view=roadmap', file: 'dsa-roadmap-390.png', expectText: 'January 2027' },
-  { url: '/dsa?scenario=dsa-demo&view=revise', file: 'dsa-revise-390.png', expectText: 'Retry now' },
+  { url: '/dsa?scenario=dsa-demo&view=revise', file: 'dsa-revise-390.png', expectText: 'Waiting (' },
   { url: '/dsa?scenario=dsa-demo&view=all', file: 'dsa-all-390.png', expectText: 'Showing 40 of 450' },
   { url: '/dsa?scenario=dsa-demo&view=striver', file: 'dsa-striver-390.png', expectText: '474 entries' },
   { url: '/dsa?scenario=dsa-demo&view=history', file: 'dsa-history-390.png', expectText: 'LC 75: Sort Colors' },
-  { url: '/dsa?scenario=dsa-demo&view=revise&open=lc-75&resolve=1', file: 'dsa-problem-open-390.png', expectText: 'Show what tripped me' }
+  { url: '/dsa?scenario=dsa-demo&view=revise&open=lc-412&resolve=1', file: 'dsa-problem-open-390.png', expectText: 'Show what tripped me' }
 ] as const;
 
 test.beforeAll(() => {

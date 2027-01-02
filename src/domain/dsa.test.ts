@@ -47,19 +47,30 @@ describe('Step 4 — DSA Domain Helpers', () => {
       },
       'lc-9': {
         status: 'attempted',
+        firstSolvedDate: '2027-01-01',
         lastDate: '2027-01-10',
-        attempts: 1,
+        attempts: 2,
         minutes: 25,
         updatedAt: 4
+      },
+      'lc-75': {
+        status: 'attempted',
+        lastDate: '2027-01-10',
+        attempts: 1,
+        minutes: 20,
+        updatedAt: 5
       }
     };
 
-    // On Jan 11: lc-2235 (3d -> Jan 4 due), lc-412 (7d -> Jan 11 due), lc-9 (failure 1d -> Jan 11 due), lc-7 (21d -> Feb 2 NOT due)
+    // On Jan 11: lc-9 (failed re-solve, first), lc-2235 (3d -> Jan 4 due), lc-412 (7d -> Jan 11 due),
+    // lc-75 (never solved -> NOT in Revise!), lc-7 (21d -> Feb 2 NOT due)
     const dueJan11 = getDueRevisions(progress, {}, '2027-01-11');
+    expect(dueJan11[0]?.problem.id).toBe('lc-9');
     const byId = new Map(dueJan11.map((d) => [d.problem.id, d]));
     expect(byId.get('lc-2235')?.reason).toBe('3d');
     expect(byId.get('lc-412')?.reason).toBe('7d');
     expect(byId.get('lc-9')?.reason).toBe('failure');
+    expect(byId.has('lc-75')).toBe(false);
     expect(byId.has('lc-7')).toBe(false);
 
     // On Feb 2: lc-7 (21d after Jan 12) IS due

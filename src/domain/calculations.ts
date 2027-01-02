@@ -17,6 +17,18 @@ const MINOR_TITLE_WORDS = new Set([
   'a', 'an', 'and', 'as', 'at', 'by', 'for', 'from', 'in', 'into', 'of', 'on', 'or', 'the', 'to', 'with'
 ]);
 
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** Format YYYY-MM-DD as "6 Jan" everywhere in the app. */
+export function formatDayMonth(iso: string | undefined): string {
+  if (!iso) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return iso;
+  const day = Number(m[3]);
+  const monthIdx = Number(m[2]) - 1;
+  return `${day} ${SHORT_MONTHS[monthIdx] ?? m[2]}`;
+}
+
 /** Single shared formatter for DSA problem titles across all screens. */
 export function formatProblemTitle(problem: Pick<PlanDsaProblem, 'number' | 'title'>): string {
   const words = problem.title.trim().split(/\s+/).filter(Boolean);
