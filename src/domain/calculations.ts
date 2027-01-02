@@ -653,6 +653,51 @@ export interface WeekAreaSummary {
   isTodayArea: boolean;
 }
 
+export function getDevVideosForWeek(weekNumber: number): { id: string; title: string }[] {
+  if (weekNumber < 1 || weekNumber > PLAN.tables.weekByWeek.rows.length) return [];
+  const wkRow = PLAN.tables.weekByWeek.rows[weekNumber - 1];
+  const devText = wkRow?.cells[4]?.text ?? '';
+  const lectures = parseDevRange(devText);
+  const labelPart = devText.includes(':') ? devText.split(':').slice(1).join(':').trim() : devText;
+  return lectures.map((n) => ({
+    id: `dev-lec-${n}`,
+    title: `Dev video ${n}${labelPart ? `: ${labelPart}` : ''}`
+  }));
+}
+
+/** Single source of truth for which areas belong to Today based on the weekly routine table and mode. */
+export function isAreaTodayByRoutine(area: TaskArea, date: string): boolean {
+  const mode = getDayMode(date);
+  const dow = getDayOfWeek(date);
+  const wknd = dow === 0 || dow === 6;
+  const isAug = date >= '2027-08-01';
+  switch (area) {
+    case 'dsa':
+      return !isAug;
+    case 'resolve':
+      return true;
+    case 'development':
+      return mode !== 'may' && mode !== 'mst' && !isAug;
+    case 'recording':
+      return date >= ROADMAP_START && date <= '2027-05-02';
+    case 'coreCs':
+      return dow === 1 || dow === 3 || wknd;
+    case 'aptitude':
+      return dow === 2 || dow === 4 || wknd;
+    case 'applications':
+      return dow === 5 || wknd;
+    default:
+      return false;
+  }
+}
+
+export function computeWeekResolveTarget(wkDates: readonly string[]): number {
+  return wkDates.reduce((sum, d) => {
+    if (d >= '2027-08-01') return sum + 2;
+    return sum + (isSunday(d) ? 5 : 1);
+  }, 0);
+}
+
 export function computeWeekSummary(
   date: string,
   profile: Profile,
@@ -662,24 +707,19 @@ export function computeWeekSummary(
 ): { week: WeekInfo; areas: WeekAreaSummary[] } {
   const week = getWeekInfo(date);
   const wkDates = listDatesInRange(week.start, week.end);
-  const todayPlan = getDailyPlan(date, profile, edits);
-  const todayAreaSet = new Set<TaskArea>([
-    'resolve',
-    ...(todayPlan.newProblems.length > 0 ? (['dsa'] as TaskArea[]) : []),
-    ...(todayPlan.devVideos.length > 0 ? (['development'] as TaskArea[]) : []),
-    ...(todayPlan.recording ? (['recording'] as TaskArea[]) : []),
-    ...todayPlan.shortItems.map((s) => s.area)
-  ]);
 
   let dsaTarget = 0;
-  let devTarget = 0;
   let recTarget = 0;
+  let hasDevDay = false;
   for (const d of wkDates) {
     const dp = getDailyPlan(d, profile, edits);
     dsaTarget += dp.newProblems.length;
-    devTarget += dp.devVideos.length;
     if (dp.recording) recTarget += 1;
+    if (isAreaTodayByRoutine('development', d) && week.inPlanTable) hasDevDay = true;
   }
+  const weekDevVideos = hasDevDay ? getDevVideosForWeek(week.weekNumber) : [];
+  const devTarget = weekDevVideos.length;
+  const resolveTarget = computeWeekResolveTarget(wkDates);
 
   const sqlAptRow = week.inPlanTable ? PLAN.tables.sqlAndAptitude.rows[week.weekNumber - 1] : undefined;
   const prevSqlRow = week.inPlanTable && week.weekNumber > 1 ? PLAN.tables.sqlAndAptitude.rows[week.weekNumber - 2] : undefined;
@@ -708,15 +748,21 @@ export function computeWeekSummary(
   }
   doneByArea.set('dsa', Math.max(doneByArea.get('dsa') ?? 0, dsaDoneFromProgress));
 
+  // Include development videos marked done in progress
+  const devDoneFromProgress = weekDevVideos.filter(
+    (v) => progress[v.id]?.status === 'done' || isSolvedStatus(progress[v.id]?.status)
+  ).length;
+  doneByArea.set('development', Math.max(doneByArea.get('development') ?? 0, devDoneFromProgress));
+
   const rawAreas: WeekAreaSummary[] = [
-    { area: 'dsa', label: 'DSA new', target: dsaTarget, done: doneByArea.get('dsa') ?? 0, left: Math.max(0, dsaTarget - (doneByArea.get('dsa') ?? 0)), isTodayArea: todayAreaSet.has('dsa') },
-    { area: 'resolve', label: 'Re-solves', target: date >= '2027-08-01' ? wkDates.length * 2 : 5, done: doneByArea.get('resolve') ?? 0, left: Math.max(0, (date >= '2027-08-01' ? wkDates.length * 2 : 5) - (doneByArea.get('resolve') ?? 0)), isTodayArea: todayAreaSet.has('resolve') },
-    { area: 'development', label: 'Development', target: devTarget, done: doneByArea.get('development') ?? 0, left: Math.max(0, devTarget - (doneByArea.get('development') ?? 0)), isTodayArea: todayAreaSet.has('development') },
-    { area: 'recording', label: 'Recording', target: recTarget, done: doneByArea.get('recording') ?? 0, left: Math.max(0, recTarget - (doneByArea.get('recording') ?? 0)), isTodayArea: todayAreaSet.has('recording') },
-    { area: 'coreCs', label: 'Core CS', target: 2, done: doneByArea.get('coreCs') ?? 0, left: Math.max(0, 2 - (doneByArea.get('coreCs') ?? 0)), isTodayArea: todayAreaSet.has('coreCs') },
-    { area: 'aptitude', label: 'Aptitude', target: aptTarget, done: doneByArea.get('aptitude') ?? 0, left: Math.max(0, aptTarget - (doneByArea.get('aptitude') ?? 0)), isTodayArea: todayAreaSet.has('aptitude') },
-    { area: 'sql', label: 'SQL', target: sqlTarget, done: doneByArea.get('sql') ?? 0, left: Math.max(0, sqlTarget - (doneByArea.get('sql') ?? 0)), isTodayArea: todayAreaSet.has('sql') },
-    { area: 'applications', label: 'Applications', target: appTarget, done: doneByArea.get('applications') ?? 0, left: Math.max(0, appTarget - (doneByArea.get('applications') ?? 0)), isTodayArea: todayAreaSet.has('applications') }
+    { area: 'dsa', label: 'DSA new', target: dsaTarget, done: doneByArea.get('dsa') ?? 0, left: Math.max(0, dsaTarget - (doneByArea.get('dsa') ?? 0)), isTodayArea: isAreaTodayByRoutine('dsa', date) },
+    { area: 'resolve', label: 'Re-solves', target: resolveTarget, done: doneByArea.get('resolve') ?? 0, left: Math.max(0, resolveTarget - (doneByArea.get('resolve') ?? 0)), isTodayArea: isAreaTodayByRoutine('resolve', date) },
+    { area: 'development', label: 'Development', target: devTarget, done: doneByArea.get('development') ?? 0, left: Math.max(0, devTarget - (doneByArea.get('development') ?? 0)), isTodayArea: isAreaTodayByRoutine('development', date) },
+    { area: 'recording', label: 'Recording', target: recTarget, done: doneByArea.get('recording') ?? 0, left: Math.max(0, recTarget - (doneByArea.get('recording') ?? 0)), isTodayArea: isAreaTodayByRoutine('recording', date) },
+    { area: 'coreCs', label: 'Core CS', target: 2, done: doneByArea.get('coreCs') ?? 0, left: Math.max(0, 2 - (doneByArea.get('coreCs') ?? 0)), isTodayArea: isAreaTodayByRoutine('coreCs', date) },
+    { area: 'aptitude', label: 'Aptitude', target: aptTarget, done: doneByArea.get('aptitude') ?? 0, left: Math.max(0, aptTarget - (doneByArea.get('aptitude') ?? 0)), isTodayArea: isAreaTodayByRoutine('aptitude', date) },
+    { area: 'sql', label: 'SQL', target: sqlTarget, done: doneByArea.get('sql') ?? 0, left: Math.max(0, sqlTarget - (doneByArea.get('sql') ?? 0)), isTodayArea: isAreaTodayByRoutine('sql', date) },
+    { area: 'applications', label: 'Applications', target: appTarget, done: doneByArea.get('applications') ?? 0, left: Math.max(0, appTarget - (doneByArea.get('applications') ?? 0)), isTodayArea: isAreaTodayByRoutine('applications', date) }
   ];
   const areas = rawAreas.filter((a) => a.target > 0 || a.done > 0);
 
@@ -769,8 +815,7 @@ export function buildDayPlan(
 
   const candidates: PlannedCandidate[] = [];
 
-  // 1. Re-solve (1 normally, 5 on Sunday, 1 on small day)
-  const resolveCount = smallDay ? 1 : isSunday(date) ? 5 : dp.reSolves.length > 0 ? dp.reSolves.length : 1;
+  // 1. Re-solve (1 normally, 5 on Sunday, 1 on small day) — schedule NONE when nothing is solved yet!
   if (dp.reSolves.length > 0 && !smallDay) {
     for (const p of dp.reSolves) {
       candidates.push({
@@ -781,7 +826,8 @@ export function buildDayPlan(
         url: p.url
       });
     }
-  } else {
+  } else if (milestone.solvedBeforeToday > 0) {
+    const resolveCount = smallDay ? 1 : isSunday(date) ? 5 : 1;
     candidates.push({
       sourceId: `resolve-${date}`,
       title: resolveCount === 1 ? 'Re-solve 1 old problem' : `Re-solve ${resolveCount} old problems`,
@@ -790,13 +836,12 @@ export function buildDayPlan(
     });
   }
 
-  // 2. New problems (using dailyNumber; minimum day = 1 new problem)
-  const unsolvedToday = dp.newProblems.filter((p) => !isSolvedStatus(progress[p.id]?.status));
-  const extraUnsolved = PLAN.dsa.newProblems.filter(
-    (p) => !isSolvedStatus(progress[p.id]?.status) && !dp.newProblems.some((x) => x.id === p.id) && !edits[p.id]?.hidden
+  // 2. New problems: always pick the FIRST unfinished canonical problems in order, never skipping by date.
+  const firstUnsolved = PLAN.dsa.newProblems.filter(
+    (p) => !isSolvedStatus(progress[p.id]?.status) && !edits[p.id]?.hidden
   );
-  const desiredNewCount = smallDay ? 1 : Math.max(unsolvedToday.length, milestone.dailyNumber);
-  const chosenNew = [...unsolvedToday, ...extraUnsolved].slice(0, desiredNewCount);
+  const desiredNewCount = smallDay ? 1 : date >= '2027-08-01' ? 0 : Math.max(dp.newProblems.filter((p) => !isSolvedStatus(progress[p.id]?.status)).length, milestone.dailyNumber);
+  const chosenNew = desiredNewCount > 0 ? firstUnsolved.slice(0, desiredNewCount) : [];
   if (chosenNew.length > 0) {
     for (const p of chosenNew) {
       candidates.push({
@@ -807,7 +852,7 @@ export function buildDayPlan(
         url: p.url
       });
     }
-  } else if (date < '2027-08-01') {
+  } else if (date < '2027-08-01' && desiredNewCount > 0) {
     candidates.push({
       sourceId: `dsa-slot-${date}`,
       title: '1 new DSA problem',
@@ -816,15 +861,24 @@ export function buildDayPlan(
     });
   }
 
-  // 3. Development (skipped on small day, May, MST)
-  if (!smallDay) {
-    for (const v of dp.devVideos) {
-      candidates.push({
-        sourceId: v.id,
-        title: v.title,
-        area: 'development',
-        minutes: profile.estimates.devVideo
-      });
+  // 3. Development: always schedule the first unfinished videos in week order using ceil(left / eligibleDaysLeft).
+  if (!smallDay && dp.mode !== 'may' && dp.mode !== 'mst' && dp.week.inPlanTable && date < '2027-08-01') {
+    const weekVideos = getDevVideosForWeek(dp.week.weekNumber);
+    const unfinishedVideos = weekVideos.filter(
+      (v) => progress[v.id]?.status !== 'done' && !isSolvedStatus(progress[v.id]?.status)
+    );
+    const remainingDates = listDatesInRange(date, dp.week.end);
+    const eligibleDevDaysLeft = remainingDates.filter((d) => isAreaTodayByRoutine('development', d)).length;
+    if (unfinishedVideos.length > 0 && eligibleDevDaysLeft > 0) {
+      const devQuota = Math.ceil(unfinishedVideos.length / eligibleDevDaysLeft);
+      for (const v of unfinishedVideos.slice(0, devQuota)) {
+        candidates.push({
+          sourceId: v.id,
+          title: v.title,
+          area: 'development',
+          minutes: profile.estimates.devVideo
+        });
+      }
     }
   }
 

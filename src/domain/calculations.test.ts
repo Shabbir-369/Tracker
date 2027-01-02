@@ -147,12 +147,22 @@ describe('Section 5 & Section 9 — v2 Calculation Engine (TDD)', () => {
   });
 
   it('respects minimum day, fill order, overflow reporting, and untouched-auto replacement', () => {
-    const small = buildDayPlan('2027-01-12', BASE_PROFILE, {}, {}, {}, { smallDay: true });
+    const oneSolved: Record<string, ProgressRecord> = {
+      'lc-2235': {
+        status: 'solved',
+        firstSolvedDate: '2027-01-01',
+        lastDate: '2027-01-01',
+        attempts: 1,
+        minutes: 20,
+        updatedAt: 1
+      }
+    };
+    const small = buildDayPlan('2027-01-12', BASE_PROFILE, {}, oneSolved, {}, { smallDay: true });
     expect(small.items.map((i) => i.area)).toEqual(['resolve', 'dsa', 'recording']);
 
-    const full = buildDayPlan('2027-01-12', BASE_PROFILE, {}, {}, {});
+    const full = buildDayPlan('2027-01-12', BASE_PROFILE, {}, oneSolved, {});
     expect(full.usedMinutes).toBeLessThanOrEqual(220);
-    // Re-solve comes first, then new problems, development, recording, short item
+    // Re-solve comes first (once solved history exists), then new problems, development, recording, short item
     expect(full.items[0]?.area).toBe('resolve');
     expect(full.items.some((i) => i.area === 'dsa')).toBe(true);
     expect(full.overflow.length).toBeGreaterThanOrEqual(0);

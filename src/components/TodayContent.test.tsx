@@ -61,7 +61,8 @@ describe('Today content review — 7 failing tests first', () => {
 
   it('4. includes development and core CS on 20 Jan (or explicitly surfaces overflow items that do not fit)', () => {
     renderScenario('behind');
-    expect(screen.getByText(/Dev video 19:/)).toBeInTheDocument();
+    expect(screen.getByText(/Dev video 17:/)).toBeInTheDocument();
+    expect(screen.getByText(/Dev video 18:/)).toBeInTheDocument();
     expect(screen.getByText(/Core CS:/)).toBeInTheDocument();
 
     // Also verify when a day overflows (e.g. reduced weekdayMinutes), Today shows "Did not fit today"

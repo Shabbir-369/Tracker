@@ -47,19 +47,19 @@ test('Today 1440px desktop layout check + timer + Plan my day + Done/Undo', asyn
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/today?scenario=day-one', { waitUntil: 'networkidle' });
 
-  // Open Plan my day preview and accept tasks
+  // Open Plan my day preview and accept tasks (day one has no re-solve since nothing is solved yet)
   await page.getByRole('button', { name: 'Plan my day' }).first().click();
   await expect(page.getByRole('dialog', { name: 'Plan my day preview' })).toBeVisible();
   await page.getByRole('button', { name: /Accept \d+ tasks/ }).click();
-  await expect(page.getByText('Re-solve 1 old problem')).toBeVisible();
+  await expect(page.getByText(/LC 2235:/)).toBeVisible();
 
   // Mark done then undo
-  await page.getByRole('button', { name: /Mark Re-solve 1 old problem done/ }).click();
+  await page.getByRole('button', { name: /Mark LC 2235:.* done/ }).click();
   await expect(page.getByRole('button', { name: 'Undo' }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Undo' }).first().click();
 
   // Start timer, verify persistent running bar, discard
-  await page.getByRole('button', { name: /Start timer for Re-solve 1 old problem/ }).click();
+  await page.getByRole('button', { name: /Start timer for LC 2235:/ }).click();
   await expect(page.getByRole('region', { name: 'Running timer' })).toBeVisible();
   await page.getByRole('button', { name: 'Pause' }).click();
   await expect(page.getByText('Paused')).toBeVisible();
