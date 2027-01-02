@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X, Play, Plus, CheckSquare } from 'lucide-react';
 import { PLAN } from '../plan';
+import { formatProblemTitle } from '../domain/calculations';
 import { useStore } from '../data/store';
 
 export const SearchModal: React.FC = () => {
@@ -44,7 +45,7 @@ export const SearchModal: React.FC = () => {
       ) {
         list.push({
           id: p.id,
-          title: `LC ${p.number}: ${p.title}`,
+          title: formatProblemTitle(p),
           meta: p.topic,
           area: 'dsa',
           minutes: data.profile.estimates.newProblem,

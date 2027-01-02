@@ -1,16 +1,18 @@
 import { PLAN } from '../plan';
-import { createDefaultProfile, type ProgressRecord, type TaskRecord, type UserData } from '../domain/types';
+import { buildDayPlan } from '../domain/calculations';
+import { createDefaultProfile, type Profile, type ProgressRecord, type TaskRecord, type UserData } from '../domain/types';
 
 export type ScenarioId = 'day-one' | 'on-track' | 'behind' | 'gap' | 'all-done';
 
-function solvedSet(count: number, defaultDate: string): Record<string, ProgressRecord> {
+function solvedFirstN(count: number, maxDate: string): Record<string, ProgressRecord> {
   const out: Record<string, ProgressRecord> = {};
   for (let i = 0; i < count; i++) {
     const p = PLAN.dsa.newProblems[i]!;
+    const solvedDate = p.isoDate && p.isoDate <= maxDate ? p.isoDate : maxDate;
     out[p.id] = {
       status: 'solved',
-      firstSolvedDate: p.isoDate && p.isoDate <= defaultDate ? p.isoDate : defaultDate,
-      lastDate: p.isoDate && p.isoDate <= defaultDate ? p.isoDate : defaultDate,
+      firstSolvedDate: solvedDate,
+      lastDate: solvedDate,
       attempts: 1,
       minutes: 28,
       updatedAt: 1700000000000 + i
@@ -19,18 +21,36 @@ function solvedSet(count: number, defaultDate: string): Record<string, ProgressR
   return out;
 }
 
-function makeTask(
-  id: string,
-  title: string,
-  area: TaskRecord['area'],
-  minutes: number,
-  order: number,
-  state: TaskRecord['state'] = 'todo',
-  sourceId?: string
-): TaskRecord {
-  return { id, ...(sourceId ? { sourceId } : {}), title, area, minutes, order, state, origin: 'auto', createdAt: 1700000000000 + order };
+function tasksFromEngine(
+  date: string,
+  profile: Profile,
+  progress: Record<string, ProgressRecord>,
+  markDone = false
+): Record<string, TaskRecord> {
+  const plan = buildDayPlan(date, profile, {}, progress, {});
+  const out: Record<string, TaskRecord> = {};
+  plan.items.forEach((item, idx) => {
+    const id = `t-${date}-${idx}`;
+    out[id] = {
+      id,
+      ...(item.sourceId ? { sourceId: item.sourceId } : {}),
+      title: item.title,
+      area: item.area,
+      minutes: item.minutes,
+      order: idx,
+      state: markDone ? 'done' : 'todo',
+      origin: 'auto',
+      ...(item.url ? { url: item.url } : {}),
+      createdAt: 1700000000000 + idx
+    };
+  });
+  return out;
 }
 
+/**
+ * Screenshot scenarios built strictly from the real plan engine (buildDayPlan)
+ * and seeded logged progress — zero hand-written task titles or recording topics.
+ */
 export function buildScenarioPreview(id: ScenarioId): { userLabel: string; data: UserData; today: string } {
   const profile = createDefaultProfile('Shabbir');
   const base: UserData = {
@@ -50,8 +70,8 @@ export function buildScenarioPreview(id: ScenarioId): { userLabel: string; data:
   }
 
   if (id === 'on-track') {
-    // Jan 16: due by end of Jan 15 is ~37 -> 38 solved = on track!
-    const progress = solvedSet(38, '2027-01-15');
+    // 2027-01-16: exactly 35 problems due by end of Jan 15 => on track, 4 problems planned today.
+    const progress = solvedFirstN(35, '2027-01-15');
     return {
       userLabel: 'Shabbir',
       today: '2027-01-16',
@@ -64,21 +84,15 @@ export function buildScenarioPreview(id: ScenarioId): { userLabel: string; data:
           '2027-01-15': { minutes: 120, completedCount: 3 }
         },
         tasks: {
-          '2027-01-16': {
-            t1: makeTask('t1', 'Re-solve 1 old problem', 'resolve', 12, 0, 'done'),
-            t2: makeTask('t2', 'LC 75: Sort Colors', 'dsa', 30, 1, 'todo', 'lc-75'),
-            t3: makeTask('t3', 'LC 169: Majority Element', 'dsa', 30, 2, 'todo', 'lc-169'),
-            t4: makeTask('t4', 'Dev video 15: CSS', 'development', 20, 3, 'todo'),
-            t5: makeTask('t5', 'Recording: Explain CSS Grid vs Flexbox', 'recording', 10, 4, 'todo')
-          }
+          '2027-01-16': tasksFromEngine('2027-01-16', profile, progress, false)
         }
       }
     };
   }
 
   if (id === 'behind') {
-    // Jan 20 with 36 solved -> behind by 4+ days (amber!) with catch-up daily number
-    const progress = solvedSet(36, '2027-01-15');
+    // 2027-01-20: 36 solved vs 45 due by end of Jan 19 => 9 behind (4 days behind, amber), 4 a day.
+    const progress = solvedFirstN(36, '2027-01-15');
     return {
       userLabel: 'Shabbir',
       today: '2027-01-20',
@@ -90,22 +104,15 @@ export function buildScenarioPreview(id: ScenarioId): { userLabel: string; data:
           '2027-01-19': { minutes: 45, completedCount: 1 }
         },
         tasks: {
-          '2027-01-20': {
-            t1: makeTask('t1', 'Re-solve 1 old problem', 'resolve', 12, 0, 'todo'),
-            t2: makeTask('t2', 'LC 54: Spiral Matrix', 'dsa', 30, 1, 'todo', 'lc-54'),
-            t3: makeTask('t3', 'LC 118: Pascals Triangle', 'dsa', 30, 2, 'todo', 'lc-118'),
-            t4: makeTask('t4', 'LC 53: Maximum Subarray', 'dsa', 30, 3, 'todo', 'lc-53'),
-            t5: makeTask('t5', 'LC 121: Best Time To Buy And Sell Stock', 'dsa', 30, 4, 'todo', 'lc-121'),
-            t6: makeTask('t6', 'Recording: Explain Kadane algorithm', 'recording', 10, 5, 'todo')
-          }
+          '2027-01-20': tasksFromEngine('2027-01-20', profile, progress, false)
         }
       }
     };
   }
 
   if (id === 'gap') {
-    // Jan 18, last active Jan 14 -> 3 missed days (Jan 15, 16, 17)
-    const progress = solvedSet(30, '2027-01-14');
+    // 2027-01-18: last active Jan 14 (3 missed days: Jan 15, 16, 17), 30 solved vs 41 due => 11 behind.
+    const progress = solvedFirstN(30, '2027-01-14');
     return {
       userLabel: 'Shabbir',
       today: '2027-01-18',
@@ -121,8 +128,29 @@ export function buildScenarioPreview(id: ScenarioId): { userLabel: string; data:
     };
   }
 
-  // all-done
-  const progress = solvedSet(42, '2027-01-16');
+  // all-done on 2027-01-16: start from the 35 solved through Jan 15, generate today from engine,
+  // then log every generated task done (solving today's 4 DSA problems => +4 today, 39 / 74).
+  const beforeProgress = solvedFirstN(35, '2027-01-15');
+  const todayTasks = tasksFromEngine('2027-01-16', profile, beforeProgress, true);
+  const progress: Record<string, ProgressRecord> = { ...beforeProgress };
+  let totalMinutes = 0;
+  let completedCount = 0;
+
+  for (const t of Object.values(todayTasks)) {
+    totalMinutes += t.minutes;
+    completedCount += 1;
+    if (t.area === 'dsa' && t.sourceId) {
+      progress[t.sourceId] = {
+        status: 'solved',
+        firstSolvedDate: '2027-01-16',
+        lastDate: '2027-01-16',
+        attempts: 1,
+        minutes: t.minutes,
+        updatedAt: 1700000001000 + t.order
+      };
+    }
+  }
+
   return {
     userLabel: 'Shabbir',
     today: '2027-01-16',
@@ -132,16 +160,10 @@ export function buildScenarioPreview(id: ScenarioId): { userLabel: string; data:
       days: {
         '2027-01-14': { minutes: 140, completedCount: 4 },
         '2027-01-15': { minutes: 130, completedCount: 4 },
-        '2027-01-16': { minutes: 132, completedCount: 5 }
+        '2027-01-16': { minutes: totalMinutes, completedCount }
       },
       tasks: {
-        '2027-01-16': {
-          t1: makeTask('t1', 'Re-solve 1 old problem', 'resolve', 12, 0, 'done'),
-          t2: makeTask('t2', 'LC 75: Sort Colors', 'dsa', 30, 1, 'done'),
-          t3: makeTask('t3', 'LC 169: Majority Element', 'dsa', 30, 2, 'done'),
-          t4: makeTask('t4', 'LC 53: Maximum Subarray', 'dsa', 30, 3, 'done'),
-          t5: makeTask('t5', 'LC 121: Best Time to Buy and Sell Stock', 'dsa', 30, 4, 'done')
-        }
+        '2027-01-16': todayTasks
       }
     }
   };

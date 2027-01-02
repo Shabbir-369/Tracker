@@ -9,13 +9,18 @@ import {
   RotateCcw
 } from 'lucide-react';
 import { useStore } from '../data/store';
+import { PLAN } from '../plan';
 import {
   addDays,
+  buildDayPlan,
   computeMilestoneState,
   computeStreak,
   computeWeekSummary,
   countMissedDaysBefore,
+  formatProblemTitle,
   getDailyPlan,
+  isSolvedStatus,
+  isSunday,
   listDatesInRange
 } from '../domain/calculations';
 import type { TaskArea, TaskRecord } from '../domain/types';
@@ -64,6 +69,7 @@ export const TodayPage: React.FC = () => {
   const [editTitle, setEditTitle] = useState('');
   const [editMinutes, setEditMinutes] = useState(30);
   const [expandedArea, setExpandedArea] = useState<TaskArea | null>(null);
+  const [showCompleted, setShowCompleted] = useState(false);
 
   const dailyPlan = useMemo(
     () => getDailyPlan(today, data.profile, data.edits),
@@ -102,16 +108,57 @@ export const TodayPage: React.FC = () => {
     return out.sort((a, b) => a.date.localeCompare(b.date)).slice(0, 5);
   }, [data.tasks, today]);
 
-  // Tomorrow preview for the All done summary card
+  // Tomorrow preview for the All done summary card (includes Sunday's 5 re-solves!)
+  const tomorrowIso = useMemo(() => addDays(today, 1), [today]);
   const tomorrowPlan = useMemo(
-    () => getDailyPlan(addDays(today, 1), data.profile, data.edits),
-    [today, data.profile, data.edits]
+    () => getDailyPlan(tomorrowIso, data.profile, data.edits),
+    [tomorrowIso, data.profile, data.edits]
   );
+
+  // Engine preview used strictly to surface any overflow items that did not fit today's time limit
+  const dayPlanPreview = useMemo(
+    () => buildDayPlan(today, data.profile, data.edits, data.progress, data.tasks),
+    [today, data.profile, data.edits, data.progress, data.tasks]
+  );
+
+  const solvedTodayCount = useMemo(() => {
+    let n = 0;
+    for (const p of PLAN.dsa.newProblems) {
+      const rec = data.progress[p.id];
+      if (rec && isSolvedStatus(rec.status) && rec.firstSolvedDate === today) n += 1;
+    }
+    return n;
+  }, [data.progress, today]);
+
+  const tomorrowSummaryText = useMemo(() => {
+    const parts: string[] = [];
+    const resolveCount =
+      tomorrowPlan.reSolves.length > 0 ? tomorrowPlan.reSolves.length : isSunday(tomorrowIso) ? 5 : 1;
+    parts.push(`${resolveCount} ${resolveCount === 1 ? 're-solve' : 're-solves'}`);
+    if (tomorrowPlan.newProblems.length > 0) {
+      parts.push(`${tomorrowPlan.newProblems.length} new DSA ${tomorrowPlan.newProblems.length === 1 ? 'problem' : 'problems'}`);
+    }
+    if (tomorrowPlan.devVideos.length > 0) {
+      parts.push(`${tomorrowPlan.devVideos.length} dev ${tomorrowPlan.devVideos.length === 1 ? 'video' : 'videos'}`);
+    }
+    return parts.join(', ');
+  }, [tomorrowPlan, tomorrowIso]);
 
   // One honest status line (no contradictions, no guilt wording)
   const statusLine = useMemo(() => {
     if (allDone) {
       return { text: 'Done for today', color: 'var(--ok)', bg: 'var(--ok-soft)' };
+    }
+    if (missedDays >= 2 && tasks.length === 0) {
+      if (milestone.behind > 0) {
+        const underWeek = milestone.daysBehind < 7;
+        return {
+          text: `${milestone.behind} behind. Start small today`,
+          color: underWeek ? 'var(--warn)' : 'var(--danger)',
+          bg: underWeek ? 'var(--warn-soft)' : 'var(--danger-soft)'
+        };
+      }
+      return { text: 'Start small today', color: 'var(--text)', bg: 'var(--surface-muted)' };
     }
     if (milestone.behind > 0) {
       const underWeek = milestone.daysBehind < 7;
@@ -133,7 +180,7 @@ export const TodayPage: React.FC = () => {
       color: 'var(--text)',
       bg: 'var(--surface-muted)'
     };
-  }, [allDone, milestone, dailyPlan.reSolves.length]);
+  }, [allDone, missedDays, tasks.length, milestone, dailyPlan.reSolves.length]);
 
   const progressPct =
     milestone.target > 0 ? Math.min(100, Math.round((milestone.solvedTotal / milestone.target) * 100)) : 0;
@@ -160,7 +207,7 @@ export const TodayPage: React.FC = () => {
         for (const p of dp.newProblems) {
           if (seen.has(p.id)) continue;
           seen.add(p.id);
-          items.push({ sourceId: p.id, title: `LC ${p.number}: ${p.title}`, minutes: data.profile.estimates.newProblem, url: p.url });
+          items.push({ sourceId: p.id, title: formatProblemTitle(p), minutes: data.profile.estimates.newProblem, url: p.url });
         }
       } else if (expandedArea === 'development') {
         for (const v of dp.devVideos) {
@@ -312,7 +359,7 @@ export const TodayPage: React.FC = () => {
         </div>
       </section>
 
-      {/* All done summary card */}
+      {/* All done summary card (single card with completed tasks collapsed behind "Show completed") */}
       {allDone && (
         <section
           className="surface-card p-4 flex flex-col gap-2"
@@ -324,17 +371,24 @@ export const TodayPage: React.FC = () => {
           </p>
           <p className="t-15" style={{ color: 'var(--text)' }}>
             Finished {doneTasks.length} {doneTasks.length === 1 ? 'task' : 'tasks'} ({finishedMinutesToday} min).
-            Milestone is now {milestone.solvedTotal} of {milestone.target}.
+            {solvedTodayCount > 0 ? ` +${solvedTodayCount} today.` : ''} Milestone is now {milestone.solvedTotal} of {milestone.target}.
           </p>
           <p className="t-13" style={{ color: 'var(--text-secondary)' }}>
-            Tomorrow: {tomorrowPlan.newProblems.length > 0 ? `${tomorrowPlan.newProblems.length} new DSA problems` : tomorrowPlan.reSolves.length > 0 ? `${tomorrowPlan.reSolves.length} re-solves` : 'scheduled revision'}
-            {tomorrowPlan.devVideos.length > 0 ? `, ${tomorrowPlan.devVideos.length} dev video${tomorrowPlan.devVideos.length > 1 ? 's' : ''}` : ''}.
+            Tomorrow: {tomorrowSummaryText}.
           </p>
+          <button
+            type="button"
+            onClick={() => setShowCompleted((v) => !v)}
+            className="tap-target px-3 rounded-[10px] t-13 font-medium self-start cursor-pointer"
+            style={{ background: 'var(--surface-muted)', color: 'var(--text)', border: 'none' }}
+          >
+            {showCompleted ? `Hide completed (${tasks.length})` : `Show completed (${tasks.length})`}
+          </button>
         </section>
       )}
 
-      {/* 4. Today's tasks */}
-      {!(tasks.length === 0 && missedDays >= 2) && (
+      {/* 4. Today's tasks (hidden on gap empty state, and collapsed behind "Show completed" when all done) */}
+      {!(tasks.length === 0 && missedDays >= 2) && (!allDone || showCompleted) && (
         <section className="flex flex-col gap-2" aria-label="Today's tasks">
           <div className="flex items-center justify-between">
             <h2 className="t-15 font-semibold" style={{ color: 'var(--text)' }}>
@@ -520,6 +574,21 @@ export const TodayPage: React.FC = () => {
             <p className="t-13" style={{ color: 'var(--text-secondary)' }}>
               {skippedTasks.length} skipped today. Skipped items never count as solved.
             </p>
+          )}
+          {!allDone && tasks.length > 0 && dayPlanPreview.overflow.length > 0 && (
+            <div
+              className="px-3 py-2 rounded-[10px] t-13 flex flex-col gap-1"
+              style={{ background: 'var(--surface-muted)', color: 'var(--text-secondary)' }}
+            >
+              <span className="font-medium" style={{ color: 'var(--text)' }}>
+                Did not fit today ({dayPlanPreview.availableMinutes}m limit)
+              </span>
+              {dayPlanPreview.overflow.map((item, idx) => (
+                <span key={`${item.sourceId ?? item.title}-ov-${idx}`}>
+                  {item.title} ({item.minutes}m)
+                </span>
+              ))}
+            </div>
           )}
         </section>
       )}

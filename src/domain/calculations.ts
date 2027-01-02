@@ -13,6 +13,26 @@ import type {
 export const ROADMAP_START = '2027-01-01';
 export const ROADMAP_END = '2027-08-31';
 
+const MINOR_TITLE_WORDS = new Set([
+  'a', 'an', 'and', 'as', 'at', 'by', 'for', 'from', 'in', 'into', 'of', 'on', 'or', 'the', 'to', 'with'
+]);
+
+/** Single shared formatter for DSA problem titles across all screens. */
+export function formatProblemTitle(problem: Pick<PlanDsaProblem, 'number' | 'title'>): string {
+  const words = problem.title.trim().split(/\s+/).filter(Boolean);
+  const formatted = words
+    .map((word, idx) => {
+      const prev = idx > 0 ? words[idx - 1]! : '';
+      const afterPunct = /[:\-–]$/.test(prev);
+      if (idx > 0 && !afterPunct && MINOR_TITLE_WORDS.has(word.toLowerCase())) {
+        return word.toLowerCase();
+      }
+      return word;
+    })
+    .join(' ');
+  return `LC ${problem.number}: ${formatted}`;
+}
+
 const istFormatter = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Kolkata',
   year: 'numeric',
@@ -755,7 +775,7 @@ export function buildDayPlan(
     for (const p of dp.reSolves) {
       candidates.push({
         sourceId: p.id,
-        title: `Re-solve LC ${p.number}: ${p.title}`,
+        title: `Re-solve ${formatProblemTitle(p)}`,
         area: 'resolve',
         minutes: profile.estimates.resolve,
         url: p.url
@@ -781,7 +801,7 @@ export function buildDayPlan(
     for (const p of chosenNew) {
       candidates.push({
         sourceId: p.id,
-        title: `LC ${p.number}: ${p.title}`,
+        title: formatProblemTitle(p),
         area: 'dsa',
         minutes: profile.estimates.newProblem,
         url: p.url

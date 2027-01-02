@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { PLAN } from '../plan';
 import { useStore } from '../data/store';
-import { getDailyPlan } from '../domain/calculations';
+import { formatProblemTitle, getDailyPlan } from '../domain/calculations';
 import type { TaskArea } from '../domain/types';
 
 interface Props {
@@ -24,7 +24,7 @@ export const AddTaskModal: React.FC<Props> = ({ open, onClose }) => {
     const dp = getDailyPlan(today, data.profile, data.edits);
     const out: { sourceId?: string; title: string; area: TaskArea; minutes: number; url?: string }[] = [];
     for (const p of dp.newProblems) {
-      out.push({ sourceId: p.id, title: `LC ${p.number}: ${p.title}`, area: 'dsa', minutes: data.profile.estimates.newProblem, url: p.url });
+      out.push({ sourceId: p.id, title: formatProblemTitle(p), area: 'dsa', minutes: data.profile.estimates.newProblem, url: p.url });
     }
     for (const v of dp.devVideos) {
       out.push({ sourceId: v.id, title: v.title, area: 'development', minutes: data.profile.estimates.devVideo });
@@ -146,7 +146,7 @@ export const AddTaskModal: React.FC<Props> = ({ open, onClose }) => {
                   onClick={() => {
                     void addTask(today, {
                       sourceId: p.id,
-                      title: `LC ${p.number}: ${p.title}`,
+                      title: formatProblemTitle(p),
                       area: 'dsa',
                       minutes: data.profile.estimates.newProblem,
                       origin: 'manual',
@@ -158,7 +158,7 @@ export const AddTaskModal: React.FC<Props> = ({ open, onClose }) => {
                   style={{ background: 'transparent', color: 'var(--text)', borderColor: 'var(--border)' }}
                 >
                   <span className="t-15 truncate">
-                    LC {p.number}: {p.title}
+                    {formatProblemTitle(p)}
                   </span>
                   <span className="t-13 shrink-0" style={{ color: 'var(--text-secondary)' }}>
                     {p.topic}

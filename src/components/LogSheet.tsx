@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { PLAN } from '../plan';
+import { formatProblemTitle } from '../domain/calculations';
 import { useStore } from '../data/store';
 import type { ProgressStatus, TaskArea } from '../domain/types';
 
@@ -143,7 +144,7 @@ export const LogSheet: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setSourceId(p.id);
-                      setTitle(`LC ${p.number}: ${p.title}`);
+                      setTitle(formatProblemTitle(p));
                       setArea('dsa');
                       setQuery('');
                     }}
@@ -151,7 +152,7 @@ export const LogSheet: React.FC = () => {
                     style={{ background: 'var(--surface)', color: 'var(--text)', borderColor: 'var(--border)' }}
                   >
                     <span className="truncate t-15">
-                      LC {p.number}: {p.title}
+                      {formatProblemTitle(p)}
                     </span>
                     <span className="t-13 shrink-0" style={{ color: 'var(--text-secondary)' }}>
                       {p.topic}
