@@ -2,7 +2,7 @@ import { PLAN } from '../plan';
 import { buildDayPlan } from '../domain/calculations';
 import { createDefaultProfile, type Profile, type ProgressRecord, type TaskRecord, type UserData } from '../domain/types';
 
-export type ScenarioId = 'day-one' | 'on-track' | 'behind' | 'gap' | 'all-done' | 'dsa-demo';
+export type ScenarioId = 'day-one' | 'on-track' | 'behind' | 'gap' | 'all-done' | 'dsa-demo' | 'apps-demo';
 
 function solvedFirstN(count: number, maxDate: string): Record<string, ProgressRecord> {
   const out: Record<string, ProgressRecord> = {};
@@ -174,6 +174,58 @@ export function buildScenarioPreview(id: ScenarioId): { userLabel: string; data:
         days: {
           '2027-01-14': { minutes: 140, completedCount: 4 },
           '2027-01-15': { minutes: 120, completedCount: 3 }
+        }
+      }
+    };
+  }
+
+  if (id === 'apps-demo') {
+    return {
+      userLabel: 'Shabbir',
+      today: '2027-01-16',
+      data: {
+        ...base,
+        progress: solvedFirstN(35, '2027-01-15'),
+        applications: {
+          'app-1': {
+            id: 'app-1',
+            company: 'Acme Labs',
+            role: 'SDE Intern',
+            link: 'https://wellfound.com/',
+            source: 'Wellfound',
+            stage: 'Applied',
+            appliedDate: '2027-01-11',
+            followUpDate: '2027-01-16',
+            referrals: 'Priya Nair (alumni)',
+            referralStatus: 'Message sent',
+            checklist: [true, true, true, true, true, true],
+            notes: 'Tailored resume to backend project.',
+            createdAt: 1700000001000,
+            updatedAt: 1700000001000
+          },
+          'app-2': {
+            id: 'app-2',
+            company: 'Northstar Systems',
+            role: 'Software Engineer Intern',
+            source: 'LinkedIn Jobs',
+            stage: 'Assessment',
+            appliedDate: '2027-01-08',
+            followUpDate: '2027-01-13',
+            referralStatus: 'Requested',
+            checklist: [true, true, true, true, false, true],
+            createdAt: 1700000002000,
+            updatedAt: 1700000002000
+          },
+          'app-3': {
+            id: 'app-3',
+            company: 'Riverfront Tech',
+            role: 'Frontend Intern',
+            source: 'YC Work at a Startup',
+            stage: 'To apply',
+            checklist: [true, false, false, false, false, false],
+            createdAt: 1700000003000,
+            updatedAt: 1700000003000
+          }
         }
       }
     };

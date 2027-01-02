@@ -216,6 +216,8 @@ export interface StoreContextValue {
   discardTimer: () => Promise<void>;
   clearTimerAfterLog: () => Promise<void>;
   loadApplications: () => Promise<Record<string, ApplicationRecord>>;
+  saveApplication: (app: Omit<ApplicationRecord, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }) => Promise<string>;
+  deleteApplication: (id: string) => Promise<void>;
   loadEventsPage: (limit?: number, beforeTime?: number) => Promise<EventRecord[]>;
 }
 
@@ -1051,6 +1053,52 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
     return apps;
   }, [services, user]);
 
+  const saveApplication = useCallback(
+    async (input: Omit<ApplicationRecord, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }) => {
+      const prev = dataRef.current;
+      const id = input.id ?? makeId('app');
+      const existing = prev.applications[id] ?? null;
+      const now = Date.now();
+      const record: ApplicationRecord = {
+        ...input,
+        id,
+        company: input.company.trim(),
+        role: input.role.trim(),
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now
+      };
+      await commitAtomic(
+        `applications/${id}`,
+        existing,
+        record,
+        existing ? 'app.update' : 'app.create',
+        { [`applications/${id}`]: record },
+        { ...prev, applications: { ...prev.applications, [id]: record } }
+      );
+      return id;
+    },
+    [commitAtomic]
+  );
+
+  const deleteApplication = useCallback(
+    async (id: string) => {
+      const prev = dataRef.current;
+      const existing = prev.applications[id];
+      if (!existing) return;
+      const next = { ...prev.applications };
+      delete next[id];
+      await commitAtomic(
+        `applications/${id}`,
+        existing,
+        null,
+        'app.delete',
+        { [`applications/${id}`]: null },
+        { ...prev, applications: next }
+      );
+    },
+    [commitAtomic]
+  );
+
   const loadEventsPage = useCallback(
     async (limit = 30, beforeTime?: number): Promise<EventRecord[]> => {
       if (!services || !user) return [];
@@ -1122,6 +1170,8 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
     discardTimer,
     clearTimerAfterLog,
     loadApplications,
+    saveApplication,
+    deleteApplication,
     loadEventsPage
   };
 

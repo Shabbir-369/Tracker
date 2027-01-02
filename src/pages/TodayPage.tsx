@@ -231,6 +231,18 @@ export const TodayPage: React.FC = () => {
     return items.slice(0, 12);
   }, [expandedArea, weekSummary.week, data.profile, data.edits]);
 
+  const dueFollowUps = useMemo(
+    () =>
+      Object.values(data.applications).filter(
+        (a) =>
+          a.followUpDate &&
+          a.followUpDate <= today &&
+          a.stage !== 'Offer' &&
+          a.stage !== 'Rejected'
+      ),
+    [data.applications, today]
+  );
+
   const finishedMinutesToday = doneTasks.reduce((s, t) => s + t.minutes, 0);
 
   return (
@@ -575,6 +587,11 @@ export const TodayPage: React.FC = () => {
               {skippedTasks.length} skipped today. Skipped items never count as solved.
             </p>
           )}
+          {!allDone && tasks.length > 0 && dayPlanPreview.devBehind && dayPlanPreview.devBehind.overdueFromEarlierWeeks > 0 && (
+            <p className="t-13 px-3 py-2 rounded-[10px]" style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}>
+              Development: {dayPlanPreview.devBehind.overdueFromEarlierWeeks} behind from earlier weeks ({dayPlanPreview.devBehind.stillBehindAfterToday} still behind after today).
+            </p>
+          )}
           {!allDone && tasks.length > 0 && dayPlanPreview.overflow.length > 0 && (
             <div
               className="px-3 py-2 rounded-[10px] t-13 flex flex-col gap-1"
@@ -689,6 +706,18 @@ export const TodayPage: React.FC = () => {
             {milestone.nextMilestoneLabel} · {formatShortDate(milestone.nextMilestoneEndDate)}
           </span>
         </div>
+        {dueFollowUps.length > 0 && (
+          <div className="border-t pt-3 flex flex-col gap-1.5" style={{ borderColor: 'var(--border)' }}>
+            <span className="t-13 font-medium" style={{ color: 'var(--warn)' }}>
+              Follow-ups due ({dueFollowUps.length})
+            </span>
+            {dueFollowUps.map((app) => (
+              <span key={app.id} className="t-13" style={{ color: 'var(--text)' }}>
+                {app.company} — {app.role}
+              </span>
+            ))}
+          </div>
+        )}
         {olderTasks.length > 0 && (
           <div className="border-t pt-3 flex flex-col gap-2" style={{ borderColor: 'var(--border)' }}>
             <span className="t-13 font-medium" style={{ color: 'var(--text-secondary)' }}>

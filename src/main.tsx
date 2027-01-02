@@ -7,7 +7,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { buildScenarioPreview, type ScenarioId } from './data/scenarios';
 import './index.css';
 
-const VALID_SCENARIOS: ScenarioId[] = ['day-one', 'on-track', 'behind', 'gap', 'all-done', 'dsa-demo'];
+const VALID_SCENARIOS: ScenarioId[] = ['day-one', 'on-track', 'behind', 'gap', 'all-done', 'dsa-demo', 'apps-demo'];
 
 function getPreviewScenario() {
   const allow =
