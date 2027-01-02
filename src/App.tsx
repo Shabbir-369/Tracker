@@ -5,7 +5,8 @@ import { TodayPage } from './pages/TodayPage';
 import { DsaPage } from './pages/DsaPage';
 import { PlanPage } from './pages/PlanPage';
 import { ApplicationsPage } from './pages/ApplicationsPage';
-import { PlaceholderPage } from './pages/PlaceholderPage';
+import { ProgressPage } from './pages/ProgressPage';
+import { SettingsPage } from './pages/SettingsPage';
 
 export const App: React.FC = () => (
   <Shell>
@@ -15,8 +16,8 @@ export const App: React.FC = () => (
       <Route path="/dsa" element={<DsaPage />} />
       <Route path="/plan" element={<PlanPage />} />
       <Route path="/applications" element={<ApplicationsPage />} />
-      <Route path="/progress" element={<PlaceholderPage title="Progress" step="Step 7" />} />
-      <Route path="/settings" element={<PlaceholderPage title="Settings" step="Step 7" />} />
+      <Route path="/progress" element={<ProgressPage />} />
+      <Route path="/settings" element={<SettingsPage />} />
       <Route path="*" element={<Navigate to="/today" replace />} />
     </Routes>
   </Shell>

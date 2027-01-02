@@ -219,6 +219,44 @@ export interface StoreContextValue {
   saveApplication: (app: Omit<ApplicationRecord, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }) => Promise<string>;
   deleteApplication: (id: string) => Promise<void>;
   loadEventsPage: (limit?: number, beforeTime?: number) => Promise<EventRecord[]>;
+  logDayMetrics: (date: string, patch: { aptitudeAccuracy?: number | null; mockScore?: number | null; fillerWpm?: number | null }) => Promise<void>;
+  recordBackupAt: () => Promise<void>;
+  restoreBackupJson: (rawJson: string) => Promise<void>;
+  restoreToEvent: (event: EventRecord) => Promise<void>;
+  unlockHistoryFor10Min: () => Promise<void>;
+  saveRawJson: (section: EditableJsonSection, rawJson: string, historyUnlocked: boolean) => Promise<void>;
+}
+
+export type EditableJsonSection =
+  | 'profile'
+  | 'edits'
+  | 'custom'
+  | 'tasks'
+  | 'progress'
+  | 'days'
+  | 'applications'
+  | 'timer'
+  | 'events';
+
+function applyPathValue(root: UserData, path: string, value: unknown): UserData {
+  const parts = path.split('/').filter(Boolean);
+  if (parts.length === 0) return root;
+  const clone = JSON.parse(JSON.stringify(root)) as Record<string, unknown>;
+  let cursor = clone;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const k = parts[i]!;
+    if (!cursor[k] || typeof cursor[k] !== 'object') {
+      cursor[k] = {};
+    }
+    cursor = cursor[k] as Record<string, unknown>;
+  }
+  const leaf = parts[parts.length - 1]!;
+  if (value === null || value === undefined) {
+    delete cursor[leaf];
+  } else {
+    cursor[leaf] = value;
+  }
+  return clone as unknown as UserData;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
@@ -227,7 +265,7 @@ export interface StoreProviderProps {
   children: React.ReactNode;
   overrideDate?: string;
   /** Optional synthetic preview mode for visual scenario testing without touching Firebase. */
-  previewData?: { userLabel: string; data: UserData; today: string };
+  previewData?: { userLabel: string; data: UserData; today: string; previewEvents?: EventRecord[] };
 }
 
 export const StoreProvider: React.FC<StoreProviderProps> = ({ children, overrideDate, previewData }) => {
@@ -1101,6 +1139,11 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
 
   const loadEventsPage = useCallback(
     async (limit = 30, beforeTime?: number): Promise<EventRecord[]> => {
+      if (previewData) {
+        const list = [...(previewData.previewEvents ?? [])].sort((a, b) => b.time - a.time);
+        const filtered = typeof beforeTime === 'number' ? list.filter((e) => e.time < beforeTime) : list;
+        return filtered.slice(0, limit);
+      }
       if (!services || !user) return [];
       const baseRef = ref(services.db, `v2/users/${user.uid}/events`);
       const q =
@@ -1112,7 +1155,180 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
       all.sort((a, b) => b.time - a.time);
       return all;
     },
-    [services, user]
+    [previewData, services, user]
+  );
+
+  const logDayMetrics = useCallback(
+    async (
+      date: string,
+      patch: { aptitudeAccuracy?: number | null; mockScore?: number | null; fillerWpm?: number | null }
+    ) => {
+      const prev = dataRef.current;
+      const cur = prev.days[date] ?? { minutes: 0, completedCount: 0 };
+      const next: DaySummary = { ...cur };
+      if (patch.aptitudeAccuracy !== undefined) {
+        if (patch.aptitudeAccuracy === null) delete next.aptitudeAccuracy;
+        else next.aptitudeAccuracy = patch.aptitudeAccuracy;
+      }
+      if (patch.mockScore !== undefined) {
+        if (patch.mockScore === null) delete next.mockScore;
+        else next.mockScore = patch.mockScore;
+      }
+      if (patch.fillerWpm !== undefined) {
+        if (patch.fillerWpm === null) delete next.fillerWpm;
+        else next.fillerWpm = patch.fillerWpm;
+      }
+      await commitAtomic(
+        `days/${date}`,
+        cur,
+        next,
+        'progress.metrics',
+        { [`days/${date}`]: next },
+        { ...prev, days: { ...prev.days, [date]: next } }
+      );
+    },
+    [commitAtomic]
+  );
+
+  const recordBackupAt = useCallback(async () => {
+    const prev = dataRef.current;
+    const now = Date.now();
+    const nextMeta: MetaRecord = { ...prev.meta, lastBackupAt: now };
+    if (previewData) {
+      dataRef.current = { ...prev, meta: nextMeta };
+      setData(dataRef.current);
+      return;
+    }
+    if (!services || !user) return;
+    await update(ref(services.db, `v2/users/${user.uid}/meta`), { lastBackupAt: now });
+    dataRef.current = { ...prev, meta: nextMeta };
+    setData(dataRef.current);
+  }, [previewData, services, user]);
+
+  const restoreBackupJson = useCallback(
+    async (rawJson: string) => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawJson);
+      } catch {
+        throw new Error('Invalid JSON file.');
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('Backup must be a JSON object.');
+      }
+      const wrapper = parsed as Record<string, unknown>;
+      const payload = (wrapper.data && typeof wrapper.data === 'object' ? wrapper.data : wrapper) as Record<string, unknown>;
+      const googleName = user?.displayName ?? dataRef.current.profile.name ?? '';
+      const normalized = normalizeUserData(payload, googleName);
+      const prev = dataRef.current;
+      const next: UserData = {
+        ...normalized,
+        meta: prev.meta
+      };
+      await commitAtomic(
+        'profile',
+        { restored: false },
+        { restored: true, exportedAt: typeof wrapper.exportedAt === 'string' ? wrapper.exportedAt : null },
+        'settings.restoreBackup',
+        {
+          profile: next.profile,
+          edits: next.edits,
+          custom: next.custom,
+          tasks: next.tasks,
+          progress: next.progress,
+          days: next.days,
+          applications: next.applications,
+          timer: next.timer
+        },
+        next
+      );
+    },
+    [commitAtomic, user]
+  );
+
+  const restoreToEvent = useCallback(
+    async (event: EventRecord) => {
+      const allowedRoots = ['profile', 'edits', 'custom', 'tasks', 'progress', 'days', 'applications', 'timer'];
+      const root = event.path.split('/')[0] ?? '';
+      if (!allowedRoots.includes(root)) {
+        throw new Error(`Cannot restore unsupported path "${event.path}".`);
+      }
+      const prev = dataRef.current;
+      const next = applyPathValue(prev, event.path, event.oldValue ?? null);
+      // Restoring adds a NEW event so forward history is never lost.
+      await commitAtomic(
+        event.path,
+        event.newValue ?? null,
+        event.oldValue ?? null,
+        `history.restore:${event.id}`,
+        { [event.path]: event.oldValue ?? null },
+        next
+      );
+    },
+    [commitAtomic]
+  );
+
+  const unlockHistoryFor10Min = useCallback(async () => {
+    const prev = dataRef.current;
+    if (previewData) {
+      const nextMeta: MetaRecord = { ...prev.meta, historyUnlockAt: Date.now() };
+      dataRef.current = { ...prev, meta: nextMeta };
+      setData(dataRef.current);
+      return;
+    }
+    if (!services || !user) throw new Error('Not signed in.');
+    await update(ref(services.db, `v2/users/${user.uid}/meta`), {
+      historyUnlockAt: serverTimestamp()
+    });
+    const nextMeta: MetaRecord = { ...prev.meta, historyUnlockAt: Date.now() };
+    dataRef.current = { ...prev, meta: nextMeta };
+    setData(dataRef.current);
+  }, [previewData, services, user]);
+
+  const saveRawJson = useCallback(
+    async (section: EditableJsonSection, rawJson: string, historyUnlocked: boolean) => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawJson);
+      } catch {
+        throw new Error('Invalid JSON syntax.');
+      }
+      if (section === 'events') {
+        const unlockedAt = dataRef.current.meta.historyUnlockAt ?? 0;
+        const withinWindow = unlockedAt + 600_000 > Date.now();
+        if (!historyUnlocked || !withinWindow) {
+          throw new Error('History is locked. Type UNLOCK first to edit events.');
+        }
+        if (parsed !== null && typeof parsed !== 'object') {
+          throw new Error('Events must be a JSON object or null.');
+        }
+        if (previewData) {
+          previewData.previewEvents = parsed
+            ? Object.values(parsed as Record<string, EventRecord>)
+            : [];
+          return;
+        }
+        if (!services || !user) throw new Error('Not signed in.');
+        await update(ref(services.db, `v2/users/${user.uid}`), { events: stripUndefined(parsed) });
+        return;
+      }
+
+      if (section !== 'timer' && (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))) {
+        throw new Error(`${section} must be a JSON object.`);
+      }
+      const prev = dataRef.current;
+      const oldVal = prev[section];
+      const next = { ...prev, [section]: parsed } as UserData;
+      await commitAtomic(
+        section,
+        oldVal,
+        parsed,
+        'settings.jsonEditor',
+        { [section]: parsed },
+        next
+      );
+    },
+    [commitAtomic, previewData, services, user]
   );
 
   const signInWithGoogle = useCallback(async () => {
@@ -1172,7 +1388,13 @@ export const StoreProvider: React.FC<StoreProviderProps> = ({ children, override
     loadApplications,
     saveApplication,
     deleteApplication,
-    loadEventsPage
+    loadEventsPage,
+    logDayMetrics,
+    recordBackupAt,
+    restoreBackupJson,
+    restoreToEvent,
+    unlockHistoryFor10Min,
+    saveRawJson
   };
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

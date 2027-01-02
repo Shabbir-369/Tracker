@@ -1,8 +1,8 @@
 import { PLAN } from '../plan';
 import { buildDayPlan } from '../domain/calculations';
-import { createDefaultProfile, type Profile, type ProgressRecord, type TaskRecord, type UserData } from '../domain/types';
+import { createDefaultProfile, type EventRecord, type Profile, type ProgressRecord, type TaskRecord, type UserData } from '../domain/types';
 
-export type ScenarioId = 'day-one' | 'on-track' | 'behind' | 'gap' | 'all-done' | 'dsa-demo' | 'apps-demo';
+export type ScenarioId = 'day-one' | 'on-track' | 'behind' | 'gap' | 'all-done' | 'dsa-demo' | 'apps-demo' | 'progress-demo';
 
 function solvedFirstN(count: number, maxDate: string): Record<string, ProgressRecord> {
   const out: Record<string, ProgressRecord> = {};
@@ -51,7 +51,7 @@ function tasksFromEngine(
  * Screenshot scenarios built strictly from the real plan engine (buildDayPlan)
  * and seeded logged progress — zero hand-written task titles or recording topics.
  */
-export function buildScenarioPreview(id: ScenarioId): { userLabel: string; data: UserData; today: string } {
+export function buildScenarioPreview(id: ScenarioId): { userLabel: string; data: UserData; today: string; previewEvents?: EventRecord[] } {
   const profile = createDefaultProfile('Shabbir');
   const base: UserData = {
     profile,
@@ -228,6 +228,78 @@ export function buildScenarioPreview(id: ScenarioId): { userLabel: string; data:
           }
         }
       }
+    };
+  }
+
+  if (id === 'progress-demo') {
+    // 16 active days (Jan 1..16) with 36 solved problems, edited month-01 target (80 vs 74), scores, and sample events for History screenshot
+    const progress = solvedFirstN(36, '2027-01-16');
+    const days: UserData['days'] = {
+      '2027-01-01': { minutes: 140, completedCount: 4 },
+      '2027-01-02': { minutes: 210, completedCount: 5 },
+      '2027-01-03': { minutes: 180, completedCount: 4 },
+      '2027-01-04': { minutes: 95, completedCount: 3 },
+      '2027-01-05': { minutes: 150, completedCount: 4, aptitudeAccuracy: 72 },
+      '2027-01-06': { minutes: 120, completedCount: 3 },
+      '2027-01-07': { minutes: 170, completedCount: 4, aptitudeAccuracy: 78 },
+      '2027-01-08': { minutes: 80, completedCount: 2 },
+      '2027-01-09': { minutes: 240, completedCount: 6, fillerWpm: 5.2 },
+      '2027-01-10': { minutes: 200, completedCount: 5 },
+      '2027-01-11': { minutes: 130, completedCount: 3 },
+      '2027-01-12': { minutes: 145, completedCount: 4, aptitudeAccuracy: 83 },
+      '2027-01-13': { minutes: 110, completedCount: 3 },
+      '2027-01-14': { minutes: 165, completedCount: 4, mockScore: 6.5 },
+      '2027-01-15': { minutes: 125, completedCount: 3 },
+      '2027-01-16': { minutes: 195, completedCount: 5, fillerWpm: 3.8 }
+    };
+    const previewEvents: EventRecord[] = [
+      {
+        id: 'ev-demo-4',
+        time: 1799990400000,
+        path: 'progress/lc-75',
+        source: 'log',
+        oldValue: { status: 'attempted', minutes: 20 },
+        newValue: { status: 'solved', minutes: 45 }
+      },
+      {
+        id: 'ev-demo-3',
+        time: 1799904000000,
+        path: 'edits/month-01',
+        source: 'plan.edit',
+        oldValue: null,
+        newValue: { target: 80 }
+      },
+      {
+        id: 'ev-demo-2',
+        time: 1799817600000,
+        path: 'days/2027-01-14',
+        source: 'progress.metrics',
+        oldValue: { minutes: 165, completedCount: 4 },
+        newValue: { minutes: 165, completedCount: 4, mockScore: 6.5 }
+      },
+      {
+        id: 'ev-demo-1',
+        time: 1799731200000,
+        path: 'profile',
+        source: 'profile',
+        oldValue: { passingYear: 2027 },
+        newValue: { passingYear: 2028 }
+      }
+    ];
+    return {
+      userLabel: 'Shabbir',
+      today: '2027-01-16',
+      data: {
+        ...base,
+        edits: { 'month-01': { target: 80, updatedAt: 1799904000000 } },
+        progress,
+        days,
+        tasks: {
+          '2027-01-16': tasksFromEngine('2027-01-16', profile, progress, false)
+        },
+        meta: { lastBackupAt: 1799904000000 }
+      },
+      previewEvents
     };
   }
 
