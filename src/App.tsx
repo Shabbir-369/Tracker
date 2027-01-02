@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { Shell } from './components/Shell';
 import { TodayPage } from './pages/TodayPage';
 import { DsaPage } from './pages/DsaPage';
+import { PlanPage } from './pages/PlanPage';
 import { PlaceholderPage } from './pages/PlaceholderPage';
 
 export const App: React.FC = () => (
@@ -11,7 +12,7 @@ export const App: React.FC = () => (
       <Route path="/" element={<Navigate to="/today" replace />} />
       <Route path="/today" element={<TodayPage />} />
       <Route path="/dsa" element={<DsaPage />} />
-      <Route path="/plan" element={<PlaceholderPage title="Plan" step="Step 5" />} />
+      <Route path="/plan" element={<PlanPage />} />
       <Route path="/applications" element={<PlaceholderPage title="Applications" step="Step 6" />} />
       <Route path="/progress" element={<PlaceholderPage title="Progress" step="Step 7" />} />
       <Route path="/settings" element={<PlaceholderPage title="Settings" step="Step 7" />} />
