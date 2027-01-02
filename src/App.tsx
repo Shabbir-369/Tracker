@@ -1,0 +1,20 @@
+import React from 'react';
+import { Navigate, Route, Routes } from 'react-router-dom';
+import { Shell } from './components/Shell';
+import { TodayPage } from './pages/TodayPage';
+import { PlaceholderPage } from './pages/PlaceholderPage';
+
+export const App: React.FC = () => (
+  <Shell>
+    <Routes>
+      <Route path="/" element={<Navigate to="/today" replace />} />
+      <Route path="/today" element={<TodayPage />} />
+      <Route path="/dsa" element={<PlaceholderPage title="DSA" step="Step 4" />} />
+      <Route path="/plan" element={<PlaceholderPage title="Plan" step="Step 5" />} />
+      <Route path="/applications" element={<PlaceholderPage title="Applications" step="Step 6" />} />
+      <Route path="/progress" element={<PlaceholderPage title="Progress" step="Step 7" />} />
+      <Route path="/settings" element={<PlaceholderPage title="Settings" step="Step 7" />} />
+      <Route path="*" element={<Navigate to="/today" replace />} />
+    </Routes>
+  </Shell>
+);
