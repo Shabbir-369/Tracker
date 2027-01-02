@@ -67,7 +67,7 @@ describe('Today content review — 7 failing tests first', () => {
     expect(screen.getByText(/Dev video 1:/)).toBeInTheDocument();
     expect(screen.getByText(/Dev video 2:/)).toBeInTheDocument();
     expect(screen.getByText(/Did not fit today/)).toBeInTheDocument();
-    expect(screen.getByText(/Core CS:/)).toBeInTheDocument();
+    expect(screen.getByText(/Core CS: OOP: classes, constructors/)).toBeInTheDocument();
     unmount();
 
     // Also verify when a day overflows (e.g. reduced weekdayMinutes), Today shows "Did not fit today"

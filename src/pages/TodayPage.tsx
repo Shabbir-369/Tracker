@@ -663,11 +663,32 @@ export const TodayPage: React.FC = () => {
               {skippedTasks.length} skipped today. Skipped items never count as solved.
             </p>
           )}
-          {!allDone && tasks.length > 0 && dayPlanPreview.devBehind && dayPlanPreview.devBehind.overdueFromEarlierWeeks > 0 && (
-            <p className="t-13 px-3 py-2 rounded-[10px]" style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}>
-              Development: {dayPlanPreview.devBehind.overdueFromEarlierWeeks} behind from earlier weeks ({dayPlanPreview.devBehind.stillBehindAfterToday} still behind after today).
-            </p>
-          )}
+          {!allDone &&
+            tasks.length > 0 &&
+            ((dayPlanPreview.devBehind?.overdueFromEarlierWeeks ?? 0) > 0 ||
+              (dayPlanPreview.coreCsBehind?.overdueFromEarlierWeeks ?? 0) > 0 ||
+              (dayPlanPreview.aptitudeBehind?.overdueFromEarlierWeeks ?? 0) > 0) && (
+              <div
+                className="t-13 px-3 py-2 rounded-[10px] flex flex-col gap-0.5"
+                style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}
+              >
+                {dayPlanPreview.devBehind && dayPlanPreview.devBehind.overdueFromEarlierWeeks > 0 && (
+                  <span>
+                    Development: {dayPlanPreview.devBehind.overdueFromEarlierWeeks} behind from earlier weeks ({dayPlanPreview.devBehind.stillBehindAfterToday} still behind after today).
+                  </span>
+                )}
+                {dayPlanPreview.coreCsBehind && dayPlanPreview.coreCsBehind.overdueFromEarlierWeeks > 0 && (
+                  <span>
+                    Core CS: {dayPlanPreview.coreCsBehind.overdueFromEarlierWeeks} behind from earlier weeks.
+                  </span>
+                )}
+                {dayPlanPreview.aptitudeBehind && dayPlanPreview.aptitudeBehind.overdueFromEarlierWeeks > 0 && (
+                  <span>
+                    Aptitude: {dayPlanPreview.aptitudeBehind.overdueFromEarlierWeeks} behind from earlier weeks.
+                  </span>
+                )}
+              </div>
+            )}
           {!allDone && tasks.length > 0 && dayPlanPreview.overflow.length > 0 && (
             <div
               className="px-3 py-2 rounded-[10px] t-13 flex flex-col gap-1"

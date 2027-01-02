@@ -128,6 +128,20 @@ export const ProgressPage: React.FC = () => {
   const hmW = hmCols * cellStep;
   const hmH = 7 * cellStep;
 
+  // Exact first-day-of-month label positions (2027-MM-01) so "Aug" never sits at 31 Aug
+  const chartMonthPositions = MONTH_LABELS.map((label, idx) => {
+    const iso = `2027-${String(idx + 1).padStart(2, '0')}-01`;
+    const di = report.chartSeries.findIndex((p) => p.date === iso);
+    const pct = di >= 0 ? (di / Math.max(1, report.chartSeries.length - 1)) * 100 : 0;
+    return { label, pct };
+  });
+  const hmMonthPositions = MONTH_LABELS.map((label, idx) => {
+    const iso = `2027-${String(idx + 1).padStart(2, '0')}-01`;
+    const cell = report.heatmap.find((c) => c.date === iso);
+    const pct = cell ? (cell.col / hmCols) * 100 : 0;
+    return { label, pct };
+  });
+
   return (
     <div className="flex flex-col gap-5">
       {/* 1. Heading + one honest sentence */}
@@ -273,10 +287,19 @@ export const ProgressPage: React.FC = () => {
               )}
             </div>
           </div>
-          <div className="flex justify-between pl-11 text-[12px] leading-none" style={{ color: 'var(--text-secondary)' }}>
-            {MONTH_LABELS.map((m) => (
-              <span key={m}>{m}</span>
-            ))}
+          <div className="pl-11">
+            <div className="relative h-4 text-[12px] leading-none" style={{ color: 'var(--text-secondary)' }}>
+              {chartMonthPositions.map(({ label, pct }) => (
+                <span
+                  key={label}
+                  data-month={label}
+                  className="absolute top-0 whitespace-nowrap"
+                  style={{ left: `${pct.toFixed(2)}%` }}
+                >
+                  {label}
+                </span>
+              ))}
+            </div>
           </div>
         </div>
       </section>
@@ -303,9 +326,16 @@ export const ProgressPage: React.FC = () => {
           </div>
         </div>
         <div className="flex flex-col gap-1" role="img" aria-label="Daily study minutes heatmap from Jan to Aug 2027">
-          <div className="flex justify-between text-[12px] leading-none" style={{ color: 'var(--text-secondary)' }}>
-            {MONTH_LABELS.map((m) => (
-              <span key={m}>{m}</span>
+          <div className="relative h-4 text-[12px] leading-none" style={{ color: 'var(--text-secondary)' }}>
+            {hmMonthPositions.map(({ label, pct }) => (
+              <span
+                key={label}
+                data-month={label}
+                className="absolute top-0 whitespace-nowrap"
+                style={{ left: `${pct.toFixed(2)}%` }}
+              >
+                {label}
+              </span>
             ))}
           </div>
           <svg viewBox={`0 0 ${hmW} ${hmH}`} className="w-full h-auto block">

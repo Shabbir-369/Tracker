@@ -839,17 +839,21 @@ export interface WeekAreaTargets {
   isResumeWeek: boolean;
 }
 
-function weekHasCoreCsItem(weekNumber: number): boolean {
+function getCoreCsRowForWeek(weekNumber: number) {
   for (const row of PLAN.tables.coreCs.rows) {
     const wkText = (row.cells[0]?.text ?? '').trim();
     const range = /^(\d+)\s*[–-]\s*(\d+)$/.exec(wkText);
     if (range) {
-      if (weekNumber >= Number(range[1]) && weekNumber <= Number(range[2])) return true;
+      if (weekNumber >= Number(range[1]) && weekNumber <= Number(range[2])) return row;
     } else if (/^\d+$/.test(wkText) && Number(wkText) === weekNumber) {
-      return true;
+      return row;
     }
   }
-  return false;
+  return undefined;
+}
+
+function weekHasCoreCsItem(weekNumber: number): boolean {
+  return Boolean(getCoreCsRowForWeek(weekNumber));
 }
 
 /**
@@ -986,6 +990,10 @@ export interface DevBehindInfo {
   stillBehindAfterToday: number;
 }
 
+export interface AreaBehindInfo {
+  overdueFromEarlierWeeks: number;
+}
+
 export interface DayPlanPreview {
   date: string;
   mode: DayMode;
@@ -995,6 +1003,8 @@ export interface DayPlanPreview {
   items: PlannedCandidate[];
   overflow: PlannedCandidate[];
   devBehind: DevBehindInfo | null;
+  coreCsBehind: AreaBehindInfo | null;
+  aptitudeBehind: AreaBehindInfo | null;
   notice: string | null;
 }
 
@@ -1132,14 +1142,88 @@ export function buildDayPlan(
   }
 
   // 5 & 6. Short items + weekly extras (skipped on small day)
+  // Unfinished Core CS and Aptitude from earlier weeks come first, just like videos.
+  let coreCsBehind: AreaBehindInfo | null = null;
+  let aptitudeBehind: AreaBehindInfo | null = null;
   if (!smallDay) {
     for (const s of dp.shortItems) {
-      candidates.push({
-        sourceId: s.sourceId,
-        title: s.title,
-        area: s.area,
-        minutes: s.minutes
-      });
+      if (s.area === 'coreCs' && dp.week.inPlanTable) {
+        const earlier: { sourceId: string; title: string }[] = [];
+        const current: { sourceId: string; title: string }[] = [];
+        for (let w = 1; w <= dp.week.weekNumber; w++) {
+          const coreRow = getCoreCsRowForWeek(w);
+          const wkRow = PLAN.tables.weekByWeek.rows[w - 1];
+          if (!coreRow || !wkRow) continue;
+          const done =
+            progress[coreRow.id]?.status === 'done' ||
+            isSolvedStatus(progress[coreRow.id]?.status) ||
+            progress[wkRow.id]?.status === 'done';
+          if (!done) {
+            const topic = wkRow.cells[5]?.text ?? coreRow.cells[1]?.text ?? 'Core CS revision';
+            const prefix = isWeekend(date) ? 'Core CS / design' : 'Core CS';
+            const entry = { sourceId: coreRow.id, title: `${prefix}: ${topic}` };
+            if (w < dp.week.weekNumber) earlier.push(entry);
+            else current.push(entry);
+          }
+        }
+        coreCsBehind = { overdueFromEarlierWeeks: earlier.length };
+        const chosen = earlier[0] ?? current[0];
+        if (chosen) {
+          candidates.push({
+            sourceId: chosen.sourceId,
+            title: chosen.title,
+            area: 'coreCs',
+            minutes: s.minutes
+          });
+        } else {
+          candidates.push({
+            sourceId: s.sourceId,
+            title: s.title,
+            area: s.area,
+            minutes: s.minutes
+          });
+        }
+      } else if (s.area === 'aptitude' && dp.week.inPlanTable) {
+        const earlier: { sourceId: string; title: string }[] = [];
+        const current: { sourceId: string; title: string }[] = [];
+        for (let w = 1; w <= dp.week.weekNumber; w++) {
+          const sqlAptRow = PLAN.tables.sqlAndAptitude.rows[w - 1];
+          if (!sqlAptRow) continue;
+          const done =
+            progress[sqlAptRow.id]?.status === 'done' ||
+            isSolvedStatus(progress[sqlAptRow.id]?.status);
+          if (!done) {
+            const topic = sqlAptRow.cells[2]?.text ?? 'Aptitude practice';
+            const entry = { sourceId: sqlAptRow.id, title: `Aptitude: ${topic}` };
+            if (w < dp.week.weekNumber) earlier.push(entry);
+            else current.push(entry);
+          }
+        }
+        aptitudeBehind = { overdueFromEarlierWeeks: earlier.length };
+        const chosen = earlier[0] ?? current[0];
+        if (chosen) {
+          candidates.push({
+            sourceId: chosen.sourceId,
+            title: chosen.title,
+            area: 'aptitude',
+            minutes: s.minutes
+          });
+        } else {
+          candidates.push({
+            sourceId: s.sourceId,
+            title: s.title,
+            area: s.area,
+            minutes: s.minutes
+          });
+        }
+      } else {
+        candidates.push({
+          sourceId: s.sourceId,
+          title: s.title,
+          area: s.area,
+          minutes: s.minutes
+        });
+      }
     }
     for (const ex of dp.weeklyExtras) {
       candidates.push({
@@ -1184,6 +1268,8 @@ export function buildDayPlan(
     items,
     overflow,
     devBehind,
+    coreCsBehind,
+    aptitudeBehind,
     notice
   };
 }
