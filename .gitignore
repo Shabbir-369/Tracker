@@ -1,35 +1,25 @@
-# Dependencies
+# Dependencies & build output
 node_modules/
-
-# Production build & TS incremental cache
 dist/
+.vercel/
 tsconfig.tsbuildinfo
 
-# Environment & private secrets (never ignore Plan, 2027.docx)
+# Environment & secrets
 .env
 .env.*
-*.local
 *.pem
 *.key
-*serviceAccount*.json
 *service-account*.json
-firebase-adminsdk*.json
-credentials*.json
-public/firebase-config.js
+*firebase-adminsdk*.json
 
-# Platform & deployment artifacts
-.vercel/
-.DS_Store
-
-# Tests & generated reports
+# Test artifacts & logs
 test-results/
 playwright-report/
-blob-report/
 coverage/
-
-# Logs & temporary emulator files
 *.log
-npm-debug.log*
-database-debug.log
-ui-debug.log
-firestore-debug.log
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vercel
+.env*
